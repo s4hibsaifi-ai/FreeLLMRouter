@@ -41,6 +41,11 @@ class CooldownManager(
         rec.expiresAt > clock()
     }
 
+    fun remainingMs(keyId: Long, modelId: String, nowMs: Long = clock()): Long = synchronized(lock) {
+        val rec = records[key(keyId, modelId)] ?: return 0L
+        (rec.expiresAt - nowMs).coerceAtLeast(0L)
+    }
+
     fun statsFor(keyId: Long, modelId: String): CooldownRecord? = synchronized(lock) {
         records[key(keyId, modelId)]
     }

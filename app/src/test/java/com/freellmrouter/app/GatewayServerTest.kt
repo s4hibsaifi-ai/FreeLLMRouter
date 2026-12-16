@@ -1,11 +1,14 @@
 package com.freellmrouter.app
 
 import com.freellmrouter.app.data.db.AnalyticsSummary
+import com.freellmrouter.app.data.db.CooldownRecord
 import com.freellmrouter.app.data.db.RouterSnapshot
 import com.freellmrouter.app.data.provider.AudioResult
 import com.freellmrouter.app.data.provider.CloudflareAdapter
 import com.freellmrouter.app.data.provider.MediaAdapters
 import com.freellmrouter.app.data.provider.ProviderRegistry
+import com.freellmrouter.app.domain.router.ChatOutcome
+import com.freellmrouter.app.domain.router.InMemoryCooldownStore
 import com.freellmrouter.app.domain.router.LocalTtsSynthesizer
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
@@ -653,5 +656,151 @@ class GatewayServerTest {
         val events = (outcome as StreamOpenOutcome.Ready).session.events.toList()
         val text = events.filterIsInstance<UnifiedStreamEvent.Delta>().mapNotNull { it.contentDelta }.joinToString("")
         assertEquals("FirstSecond", text)
+    }
+
+    @Test
+    fun routerEngine_waitsUpTo90sOnTemporary429AndReconnects() = runBlocking {
+        var now = 1_700_000_000_000L
+        val waitCalls = mutableListOf<Long>()
+        val snap = baseSnapshot().copy(
+            models = listOf(CatalogModel("m2", Platform.KILO, "kilo-auto/free", "Kilo", isKeyless = true)),
+            keys = listOf(KeyRecord(10L, Platform.KILO, "Kilo", "", "free", baseUrl = mockUpstream.url("/k/v1").toString(), status = KeyStatus.HEALTHY, isKeylessSentinel = true)),
+            profiles = mapOf("default" to listOf("m2"))
+        )
+        val ds = FakeRouterDataSource(snap)
+        val ledger = RateLedger({ now }, InMemoryLedgerStore())
+        val cooldowns = CooldownManager({ now }, InMemoryCooldownStore())
+        val selector = CandidateSelector(ledger, cooldowns, StickySessionStore({ now }))
+        val registry = ProviderRegistry(okHttp)
+        val engine = RouterEngine(
+            ds, selector, ledger, cooldowns, registry, MediaAdapters(okHttp), ResponseCache(),
+            FusionOrchestrator(selector, ledger, cooldowns, registry, ds),
+            clock = { now },
+            delayFn = { ms ->
+                waitCalls += ms
+                now += ms
+            }
+        )
+
+        mockUpstream.enqueue(MockResponse().setResponseCode(429).setBody("rate limit"))
+        mockUpstream.enqueue(MockResponse().setBody("""{"id":"ok1","choices":[{"message":{"role":"assistant","content":"Recovered"}}]}"""))
+
+        val out = engine.executeChat(UnifiedChatRequest("auto", listOf(ChatMessage("user", "hi"))), RequestMeta("/v1/chat/completions"))
+        assertTrue(out is ChatOutcome.Success)
+        assertEquals("Recovered", (out as ChatOutcome.Success).response.content)
+        assertTrue("Expected ~15s reconnect wait within 90s budget", waitCalls.sum() in 14_000L..90_000L)
+    }
+
+    @Test
+    fun routerEngine_failsFastWhenDailyQuotaExceeds90sBudget() = runBlocking {
+        var now = 1_700_000_000_000L
+        val waitCalls = mutableListOf<Long>()
+        val snap = baseSnapshot().copy(
+            models = listOf(CatalogModel("gemini-2.5-flash", Platform.GOOGLE, "gemini-2.5-flash", "Gemini")),
+            keys = listOf(KeyRecord(11L, Platform.GOOGLE, "Google", "enc", "AIza", baseUrl = mockUpstream.url("/v1beta").toString(), status = KeyStatus.HEALTHY)),
+            profiles = mapOf("default" to listOf("gemini-2.5-flash"))
+        )
+        val ds = FakeRouterDataSource(snap)
+        val ledger = RateLedger({ now }, InMemoryLedgerStore())
+        val cooldowns = CooldownManager({ now }, InMemoryCooldownStore())
+        val selector = CandidateSelector(ledger, cooldowns, StickySessionStore({ now }))
+        val registry = ProviderRegistry(okHttp)
+        val engine = RouterEngine(
+            ds, selector, ledger, cooldowns, registry, MediaAdapters(okHttp), ResponseCache(),
+            FusionOrchestrator(selector, ledger, cooldowns, registry, ds),
+            clock = { now },
+            delayFn = { ms ->
+                waitCalls += ms
+                now += ms
+            }
+        )
+
+        mockUpstream.enqueue(
+            MockResponse().setResponseCode(429).setBody(
+                """{"error":{"code":429,"message":"Quota exceeded","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}"""
+            )
+        )
+        val out = engine.executeChat(UnifiedChatRequest("auto", listOf(ChatMessage("user", "hi"))), RequestMeta("/v1/chat/completions"))
+        assertTrue(out is ChatOutcome.Error)
+        assertEquals(429, (out as ChatOutcome.Error).statusCode)
+        assertTrue("Daily 6h cooldown must not trigger 90s reconnect sleep", waitCalls.isEmpty())
+    }
+
+    @Test
+    fun routerEngine_midStreamInlineQuotaError_switchesToBackupAndContinues() = runBlocking {
+        val snap = baseSnapshot()
+        val (_, engine, _) = buildGateway(snap)
+
+        mockUpstream.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n" +
+                    "data: {\"error\":{\"message\":\"Token quota exhausted\",\"code\":429}}\n\n"
+            )
+        )
+        mockUpstream.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"world!\"}}]}\n\n" +
+                    "data: [DONE]\n\n"
+            )
+        )
+
+        val open = engine.openChatStream(
+            UnifiedChatRequest("auto", listOf(ChatMessage("user", "greet")), stream = true),
+            RequestMeta("/v1/chat/completions")
+        )
+        assertTrue(open is StreamOpenOutcome.Ready)
+        val events = (open as StreamOpenOutcome.Ready).session.events.toList()
+        assertTrue(events.none { it is UnifiedStreamEvent.Error })
+        val combined = events.filterIsInstance<UnifiedStreamEvent.Delta>().mapNotNull { it.contentDelta }.joinToString("")
+        assertEquals("Hello world!", combined)
+        mockUpstream.takeRequest()
+        val req2 = mockUpstream.takeRequest().body.readUtf8()
+        assertTrue("Backup candidate should receive partial context", req2.contains("Hello "))
+    }
+
+    @Test
+    fun routerEngine_streamWaitWithin90sRecoversFromBriefCooldownWithRealDelay() = runBlocking {
+        val snap = baseSnapshot().copy(
+            models = listOf(CatalogModel("m2", Platform.KILO, "kilo-auto/free", "Kilo", isKeyless = true)),
+            keys = listOf(KeyRecord(10L, Platform.KILO, "Kilo", "", "free", baseUrl = mockUpstream.url("/k/v1").toString(), status = KeyStatus.HEALTHY, isKeylessSentinel = true)),
+            profiles = mapOf("default" to listOf("m2"))
+        )
+        val ds = FakeRouterDataSource(snap)
+        val ledger = RateLedger(store = InMemoryLedgerStore())
+        val store = InMemoryCooldownStore().apply {
+            upsert(
+                CooldownRecord(
+                    keyId = 10L,
+                    modelId = "m2",
+                    expiresAt = System.currentTimeMillis() + 250L,
+                    consecutiveFailures = 1,
+                    ewmaTtftMs = 800.0,
+                    ewmaTotalMs = 1500.0,
+                    successCount = 0,
+                    failureCount = 1
+                )
+            )
+        }
+        val cooldowns = CooldownManager(store = store)
+        val selector = CandidateSelector(ledger, cooldowns, StickySessionStore())
+        val registry = ProviderRegistry(okHttp)
+        val engine = RouterEngine(ds, selector, ledger, cooldowns, registry, MediaAdapters(okHttp), ResponseCache(), FusionOrchestrator(selector, ledger, cooldowns, registry, ds))
+
+        mockUpstream.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Live reconnect ok\"}}]}\n\ndata: [DONE]\n\n"
+            )
+        )
+
+        val open = withTimeout(3_000L) {
+            engine.openChatStream(
+                UnifiedChatRequest("auto", listOf(ChatMessage("user", "hi")), stream = true),
+                RequestMeta("/playground")
+            )
+        }
+        assertTrue(open is StreamOpenOutcome.Ready)
+        val text = (open as StreamOpenOutcome.Ready).session.events.toList()
+            .filterIsInstance<UnifiedStreamEvent.Delta>().mapNotNull { it.contentDelta }.joinToString("")
+        assertEquals("Live reconnect ok", text)
     }
 }

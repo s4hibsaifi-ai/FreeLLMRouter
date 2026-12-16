@@ -192,15 +192,9 @@ class CandidateSelector(
                 ?: RoutingStrategy.ACTIVE_CHAIN
         }
 
-        var pool = snapshot.models.filter {
-            it.enabled && it.modality == request.modality && it.id !in request.excludeModelIds
-        }
-
-        if (request.requiresVision && request.modality == Modality.CHAT) {
-            pool = pool.filter { it.supportsVision }
-            if (pool.isEmpty()) {
-                return SelectionResult.Error(422, "no_vision_model", "No vision-capable model is enabled.")
-            }
+        var pool = filteredPool(request, snapshot)
+        if (request.requiresVision && request.modality == Modality.CHAT && pool.isEmpty()) {
+            return SelectionResult.Error(422, "no_vision_model", "No vision-capable model is enabled.")
         }
 
         val readyPool = buildReadyPairs(pool, snapshot.keys)
@@ -304,6 +298,39 @@ class CandidateSelector(
                 key.status != KeyStatus.INVALID &&
                 (!key.isKeylessSentinel || model.isKeyless || model.platform == com.freellmrouter.app.domain.model.Platform.CUSTOM)
         }
+
+    private fun filteredPool(request: RouteRequest, snapshot: RouterSnapshot): List<CatalogModel> {
+        var pool = snapshot.models.filter {
+            it.enabled && it.modality == request.modality && it.id !in request.excludeModelIds
+        }
+        if (request.requiresVision && request.modality == Modality.CHAT) {
+            pool = pool.filter { it.supportsVision }
+        }
+        return pool
+    }
+
+    /** Returns shortest recovery wait in (1..maxWaitMs) across eligible throttled candidates, or null if none recover in budget. */
+    fun nextReconnectDelayMs(
+        request: RouteRequest,
+        snapshot: RouterSnapshot,
+        nowMs: Long = System.currentTimeMillis(),
+        maxWaitMs: Long = 90_000L
+    ): Long? {
+        if (maxWaitMs <= 0L) return null
+        val pool = filteredPool(request, snapshot)
+        var bestWait: Long? = null
+        for (model in pool) {
+            for (key in eligibleKeysForModel(model, snapshot.keys)) {
+                val ledgerWait = ledger.nextRecoveryMs(key.id, model, nowMs = nowMs) ?: continue
+                val coolWait = cooldowns.remainingMs(key.id, model.id, nowMs)
+                val wait = maxOf(coolWait, ledgerWait)
+                if (wait in 1..maxWaitMs && (bestWait == null || wait < bestWait)) {
+                    bestWait = wait
+                }
+            }
+        }
+        return bestWait
+    }
 
     private fun buildReadyPairs(models: List<CatalogModel>, keys: List<KeyRecord>): List<RouteCandidate> {
         val out = mutableListOf<RouteCandidate>()

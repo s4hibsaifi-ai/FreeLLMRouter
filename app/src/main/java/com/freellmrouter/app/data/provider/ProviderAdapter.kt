@@ -169,11 +169,31 @@ internal object HttpSupport {
 
     fun clientWithTimeout(base: OkHttpClient, timeoutMs: Long): OkHttpClient {
         val ms = timeoutMs.coerceAtLeast(1_000L)
-        return if (base.readTimeoutMillis.toLong() == ms) base
+        return if (base.readTimeoutMillis.toLong() == ms && base.callTimeoutMillis.toLong() == ms) base
         else base.newBuilder()
             .callTimeout(ms, TimeUnit.MILLISECONDS)
             .readTimeout(ms, TimeUnit.MILLISECONDS)
             .build()
+    }
+
+    // Active SSE streams should only fail on idle gaps (readTimeout), not a short total callTimeout
+    fun clientForStream(base: OkHttpClient, idleTimeoutMs: Long): OkHttpClient {
+        val ms = idleTimeoutMs.coerceAtLeast(60_000L)
+        return base.newBuilder()
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .readTimeout(ms, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    fun isDailyQuotaExhausted(statusCode: Int, body: String): Boolean {
+        if (statusCode == 402) return true
+        val lower = body.lowercase()
+        return lower.contains("insufficient_quota") ||
+            lower.contains("requestsperday") ||
+            lower.contains("tokensperday") ||
+            lower.contains("daily quota") ||
+            lower.contains("daily limit") ||
+            lower.contains("exceeded your current quota")
     }
 
     suspend fun execute(client: OkHttpClient, request: Request): Pair<Int, Pair<Map<String, String>, String>> =
@@ -196,6 +216,7 @@ internal object HttpSupport {
                                     statusCode = res.code,
                                     body = body,
                                     retryAfterSec = retryAfter,
+                                    dailyQuotaExhausted = isDailyQuotaExhausted(res.code, body),
                                     responseHeaders = hdrs
                                 )
                             )
@@ -246,11 +267,14 @@ internal object HttpSupport {
                 response.use { res ->
                     if (!res.isSuccessful) {
                         val err = res.body.string()
+                        val hdrs = res.headers.toMultimap().mapValues { it.value.firstOrNull().orEmpty() }
                         close(
                             ProviderHttpException(
                                 statusCode = res.code,
                                 body = err,
-                                retryAfterSec = res.header("Retry-After")?.trim()?.toLongOrNull()
+                                retryAfterSec = res.header("Retry-After")?.trim()?.toLongOrNull(),
+                                dailyQuotaExhausted = isDailyQuotaExhausted(res.code, err),
+                                responseHeaders = hdrs
                             )
                         )
                         return

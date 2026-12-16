@@ -224,7 +224,7 @@ class GoogleGeminiAdapter(
             .header("x-goog-api-key", ctx.apiKey.trim())
             .post(buildPayload(req).toString().toRequestBody(OpenAICompatAdapter.JSON_MEDIA))
             .build()
-        return HttpSupport.streamSseData(HttpSupport.clientWithTimeout(client, maxOf(ctx.timeoutMs, 60_000L)), httpReq)
+        return HttpSupport.streamSseData(HttpSupport.clientForStream(client, maxOf(ctx.timeoutMs, 60_000L)), httpReq)
             .transform { data ->
                 if (data == "[DONE]") {
                     emit(UnifiedStreamEvent.Done)
@@ -232,6 +232,11 @@ class GoogleGeminiAdapter(
                 }
                 val obj = runCatching { HttpSupport.json.parseToJsonElement(data).jsonObject }.getOrNull()
                     ?: return@transform
+                val errObj = obj["error"] as? JsonObject
+                if (errObj != null) {
+                    val code = (errObj["code"] as? JsonPrimitive)?.intOrNull ?: 502
+                    throw classifyGoogleError(ProviderHttpException(code, data))
+                }
                 val cand = obj["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
                 val parts = cand?.get("content")?.jsonObject?.get("parts")?.jsonArray
                 val text = parts?.mapNotNull { it.jsonObject["text"].asNullableString() }?.joinToString("")

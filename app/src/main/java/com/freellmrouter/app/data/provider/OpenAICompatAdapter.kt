@@ -196,11 +196,29 @@ open class OpenAICompatAdapter(
         val timeout = maxOf(ctx.timeoutMs, config.defaultTimeoutMs)
         val payload = buildChatPayload(ctx, req, stream = true)
         val httpReq = buildRequest(ctx, "${effectiveBaseUrl(ctx)}/chat/completions", payload)
-        return HttpSupport.streamSseData(HttpSupport.clientWithTimeout(client, timeout), httpReq)
+        return HttpSupport.streamSseData(HttpSupport.clientForStream(client, timeout), httpReq)
             .mapNotNull { data ->
                 if (data == "[DONE]") return@mapNotNull UnifiedStreamEvent.Done
                 val obj = runCatching { HttpSupport.json.parseToJsonElement(data).jsonObject }.getOrNull()
                     ?: return@mapNotNull null
+                val errObj = obj["error"] as? JsonObject
+                if (errObj != null) {
+                    val msg = errObj["message"].asNullableString() ?: data
+                    val rawCode = (errObj["code"] as? JsonPrimitive)?.intOrNull
+                        ?: (errObj["status"] as? JsonPrimitive)?.intOrNull
+                    val statusCode = rawCode ?: if (
+                        msg.contains("rate", true) ||
+                        msg.contains("quota", true) ||
+                        msg.contains("limit", true) ||
+                        msg.contains("exhaust", true) ||
+                        msg.contains("capacity", true)
+                    ) 429 else 502
+                    throw ProviderHttpException(
+                        statusCode = statusCode,
+                        body = msg,
+                        dailyQuotaExhausted = HttpSupport.isDailyQuotaExhausted(statusCode, msg)
+                    )
+                }
                 val usageObj = obj["usage"] as? JsonObject
                 val choices = obj["choices"] as? JsonArray
                 if ((choices == null || choices.isEmpty()) && usageObj != null) {

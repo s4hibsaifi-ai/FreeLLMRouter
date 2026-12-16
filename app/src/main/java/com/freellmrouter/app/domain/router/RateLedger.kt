@@ -78,6 +78,25 @@ class RateLedger(
         canAcceptLocked(keyId, model, estimatedTokens, clock())
     }
 
+    /** Returns 0 if ready now, ms until next minute reset if RPM/TPM capped, or null if daily quota exhausted. */
+    fun nextRecoveryMs(
+        keyId: Long,
+        model: CatalogModel,
+        estimatedTokens: Int = 0,
+        nowMs: Long = clock()
+    ): Long? = synchronized(lock) {
+        val (rpdUsed, tpdUsed) = dailyTotals(keyId, model, nowMs)
+        if (model.rpdLimit != null && rpdUsed >= model.rpdLimit) return@synchronized null
+        if (model.tpdLimit != null && tpdUsed + estimatedTokens > model.tpdLimit) return@synchronized null
+
+        val minEntry = entries[cacheKey(keyId, model.id, WIN_RPM, minuteBucketKey(nowMs))]
+        val rpmUsed = minEntry?.requestCount ?: 0
+        val tpmUsed = minEntry?.tokenCount ?: 0
+        val minExhausted = (model.rpmLimit != null && rpmUsed >= model.rpmLimit) ||
+            (model.tpmLimit != null && tpmUsed + estimatedTokens > model.tpmLimit)
+        if (!minExhausted) 0L else ((60_000L - (nowMs % 60_000L)) + 250L)
+    }
+
     private fun canAcceptLocked(keyId: Long, model: CatalogModel, estimatedTokens: Int, nowMs: Long): Boolean {
         val minEntry = entries[cacheKey(keyId, model.id, WIN_RPM, minuteBucketKey(nowMs))]
         val rpmUsed = minEntry?.requestCount ?: 0

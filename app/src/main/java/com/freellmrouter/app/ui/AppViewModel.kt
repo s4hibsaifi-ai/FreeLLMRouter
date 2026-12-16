@@ -80,6 +80,7 @@ data class UiState(
     val localTtsFallback: Boolean = true,
     val fusionPanelSize: Int = 3,
     val fusionJudgeBudgetMs: Long = 90_000L,
+    val reconnectWaitSec: Int = 90,
     val themeMode: String = "system",
     val quickStartDismissed: Boolean = false,
     val envPreview: List<ParsedEnvKey> = emptyList(),
@@ -148,6 +149,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     localTtsFallback = snap.settings["local_tts_fallback"] != "false",
                     fusionPanelSize = snap.settings["fusion_panel_size"]?.toIntOrNull() ?: 3,
                     fusionJudgeBudgetMs = snap.settings["fusion_judge_budget_ms"]?.toLongOrNull() ?: 90_000L,
+                    reconnectWaitSec = snap.settings["reconnect_wait_sec"]?.toIntOrNull() ?: 90,
                     themeMode = snap.settings["theme_mode"] ?: "system",
                     quickStartDismissed = snap.settings["guide_quick_start_dismissed"] == "true"
                 )
@@ -615,6 +617,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(quickStartDismissed = dismissed) }
         viewModelScope.launch(Dispatchers.IO) {
             repo.setSetting("guide_quick_start_dismissed", dismissed.toString())
+        }
+    }
+
+    fun setReconnectWaitSec(seconds: Int) {
+        val clamped = seconds.coerceIn(0, 180)
+        _ui.update { it.copy(reconnectWaitSec = clamped) }
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.setSetting("reconnect_wait_sec", clamped.toString())
         }
     }
 }

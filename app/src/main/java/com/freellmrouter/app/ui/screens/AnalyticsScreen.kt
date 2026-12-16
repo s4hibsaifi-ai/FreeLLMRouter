@@ -133,6 +133,17 @@ fun AnalyticsScreen(
                     }
                 }
 
+                Text("Auto-Reconnect Wait (429 / Quota Reset / Disconnect)", style = MaterialTheme.typography.labelLarge)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0, 30, 60, 90).forEach { sec ->
+                        FilterChip(
+                            selected = ui.reconnectWaitSec == sec,
+                            onClick = { vm.setReconnectWaitSec(sec) },
+                            label = { Text(if (sec == 0) "Off" else "${sec}s") }
+                        )
+                    }
+                }
+
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Response Cache (exact SHA-256 LRU)", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     Switch(checked = ui.cacheEnabled, onCheckedChange = vm::setCacheEnabled)
