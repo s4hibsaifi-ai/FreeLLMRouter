@@ -7,14 +7,16 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -34,6 +36,8 @@ import com.freellmrouter.app.domain.model.ExecutionStatus
 import com.freellmrouter.app.domain.model.Modality
 import com.freellmrouter.app.ui.AppViewModel
 import com.freellmrouter.app.ui.UiState
+import com.freellmrouter.app.ui.components.SectionCard
+import com.freellmrouter.app.ui.components.StatusPill
 
 @Composable
 fun ModelsScreen(ui: UiState, vm: AppViewModel) {
@@ -46,6 +50,9 @@ fun ModelsScreen(ui: UiState, vm: AppViewModel) {
     var showChainEditor by remember { mutableStateOf(false) }
     var editingAliasPattern by remember { mutableStateOf<String?>(null) }
 
+    val readyCount = remember(ui.modelStatuses) {
+        ui.modelStatuses.values.count { it == ExecutionStatus.READY }
+    }
     val filteredModels = remember(ui.models, ui.modelStatuses, searchQuery, filterChip) {
         ui.models.filter { m ->
             val st = ui.modelStatuses[m.id] ?: ExecutionStatus.NEEDS_KEY
@@ -71,123 +78,138 @@ fun ModelsScreen(ui: UiState, vm: AppViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Routing Strategy", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("active", "balanced", "smart", "fast", "reliable").forEach { s ->
-                            FilterChip(
-                                selected = ui.routingStrategy == s,
-                                onClick = { vm.setRoutingStrategy(s) },
-                                label = { Text(s) }
-                            )
-                        }
-                    }
-                    Text("Fallback Profile (active: ${ui.activeProfile})", style = MaterialTheme.typography.labelLarge)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ui.profiles.forEach { p ->
-                            FilterChip(
-                                selected = p.name == ui.activeProfile,
-                                onClick = { vm.setActiveProfile(p.name) },
-                                label = { Text(p.name) }
-                            )
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { showChainEditor = true }) { Text("Reorder Chain") }
-                        OutlinedButton(onClick = { showCreateProfile = true }) { Text("+ Profile") }
-                    }
-                }
-            }
-        }
-
-        item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Aliases, Embeddings & Fusion", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(onClick = { editingAliasPattern = "claude-*" }) {
-                            Text("claude-* -> ${ui.aliases["claude-*"] ?: "auto"}")
-                        }
-                        OutlinedButton(onClick = { editingAliasPattern = "gemini-*" }) {
-                            Text("gemini-* -> ${ui.aliases["gemini-*"] ?: "auto"}")
-                        }
-                        OutlinedButton(onClick = { editingAliasPattern = "embedding_default" }) {
-                            Text("embed auto -> ${ui.aliases["embedding_default"] ?: "Qwen3-Embedding-8B"}")
-                        }
-                    }
-                    Text("Fusion Panel Size (${ui.fusionPanelSize} models)", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(2, 3, 4, 5).forEach { sz ->
-                            FilterChip(
-                                selected = ui.fusionPanelSize == sz,
-                                onClick = { vm.setFusionConfig(sz, ui.fusionJudgeBudgetMs) },
-                                label = { Text("$sz") }
-                            )
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { showImportJson = true }) { Text("Import Catalog JSON") }
-                        val firstSyncKey = ui.keys.firstOrNull { it.enabled && it.platform.keylessSupported }
-                            ?: ui.keys.firstOrNull { it.enabled }
-                        if (firstSyncKey != null) {
-                            OutlinedButton(onClick = { vm.syncModelsFromKey(firstSyncKey) }) {
-                                Text("Sync ${firstSyncKey.platform.id}")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                label = { Text("Search ${ui.models.size} models") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("All", "Ready", "Needs Key", "Exhausted", "Vision", "Tools").forEach { chip ->
-                    FilterChip(
-                        selected = filterChip == chip,
-                        onClick = { filterChip = chip },
-                        label = { Text(chip) }
+            SectionCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Routing Strategy", style = MaterialTheme.typography.titleMedium)
+                    StatusPill(
+                        label = "$readyCount / ${ui.models.size} ready",
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
                     )
+                }
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("active", "balanced", "smart", "fast", "reliable").forEach { s ->
+                        FilterChip(
+                            selected = ui.routingStrategy == s,
+                            onClick = { vm.setRoutingStrategy(s) },
+                            label = { Text(s) }
+                        )
+                    }
+                }
+                Text("Fallback Profile (active: ${ui.activeProfile})", style = MaterialTheme.typography.labelLarge)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ui.profiles.forEach { p ->
+                        FilterChip(
+                            selected = p.name == ui.activeProfile,
+                            onClick = { vm.setActiveProfile(p.name) },
+                            label = { Text(p.name) }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { showChainEditor = true }, shape = RoundedCornerShape(12.dp)) { Text("Reorder Chain") }
+                    OutlinedButton(onClick = { showCreateProfile = true }, shape = RoundedCornerShape(12.dp)) { Text("+ Profile") }
+                }
+            }
+        }
+
+        item {
+            SectionCard {
+                Text("Aliases, Embeddings & Fusion", style = MaterialTheme.typography.titleMedium)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { editingAliasPattern = "claude-*" }, shape = RoundedCornerShape(12.dp)) {
+                        Text("claude-* -> ${ui.aliases["claude-*"] ?: "auto"}")
+                    }
+                    OutlinedButton(onClick = { editingAliasPattern = "gemini-*" }, shape = RoundedCornerShape(12.dp)) {
+                        Text("gemini-* -> ${ui.aliases["gemini-*"] ?: "auto"}")
+                    }
+                    OutlinedButton(onClick = { editingAliasPattern = "embedding_default" }, shape = RoundedCornerShape(12.dp)) {
+                        Text("embed auto -> ${ui.aliases["embedding_default"] ?: "Qwen3-Embedding-8B"}")
+                    }
+                }
+                Text("Fusion Panel Size (${ui.fusionPanelSize} models)", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(2, 3, 4, 5).forEach { sz ->
+                        FilterChip(
+                            selected = ui.fusionPanelSize == sz,
+                            onClick = { vm.setFusionConfig(sz, ui.fusionJudgeBudgetMs) },
+                            label = { Text("$sz") }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { showImportJson = true }, shape = RoundedCornerShape(12.dp)) { Text("Import Catalog JSON") }
+                    val firstSyncKey = ui.keys.firstOrNull { it.enabled && it.platform.keylessSupported }
+                        ?: ui.keys.firstOrNull { it.enabled }
+                    if (firstSyncKey != null) {
+                        OutlinedButton(onClick = { vm.syncModelsFromKey(firstSyncKey) }, shape = RoundedCornerShape(12.dp)) {
+                            Text("Sync ${firstSyncKey.platform.id}")
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text("Search ${ui.models.size} models") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("All", "Ready", "Needs Key", "Exhausted", "Vision", "Tools").forEach { chip ->
+                        FilterChip(
+                            selected = filterChip == chip,
+                            onClick = { filterChip = chip },
+                            label = { Text(chip) }
+                        )
+                    }
                 }
             }
         }
 
         items(filteredModels, key = { it.id }) { m ->
             val st = ui.modelStatuses[m.id] ?: ExecutionStatus.NEEDS_KEY
-            val statusColor = when (st) {
-                ExecutionStatus.READY -> MaterialTheme.colorScheme.primary
-                ExecutionStatus.EXHAUSTED -> MaterialTheme.colorScheme.error
-                ExecutionStatus.NEEDS_KEY -> MaterialTheme.colorScheme.onSurfaceVariant
+            val (pillTextColor, pillBgColor) = when (st) {
+                ExecutionStatus.READY -> MaterialTheme.colorScheme.onPrimaryContainer to MaterialTheme.colorScheme.primaryContainer
+                ExecutionStatus.EXHAUSTED -> MaterialTheme.colorScheme.onErrorContainer to MaterialTheme.colorScheme.errorContainer
+                ExecutionStatus.NEEDS_KEY -> MaterialTheme.colorScheme.onSurfaceVariant to MaterialTheme.colorScheme.surfaceVariant
             }
-            Card(modifier = Modifier.fillMaxWidth()) {
+            SectionCard(modifier = Modifier.animateItem()) {
                 Row(
-                    modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(m.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(m.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(
                             "${m.id} · ${m.modality.id} · tier ${m.intelligenceTier}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        val caps = buildList {
-                            add(st.wireName)
-                            if (m.isKeyless) add("Keyless")
-                            if (m.supportsVision) add("Vision")
-                            if (m.supportsTools) add("Tools")
-                            if (m.supportsReasoning) add("Reasoning")
-                            m.embeddingDimensions?.let { add("${it}d") }
-                        }.joinToString(" · ")
-                        Text(caps, style = MaterialTheme.typography.labelSmall, color = statusColor)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            StatusPill(st.wireName.uppercase(), pillTextColor, pillBgColor)
+                            if (m.isKeyless) StatusPill("Keyless", MaterialTheme.colorScheme.onSecondaryContainer, MaterialTheme.colorScheme.secondaryContainer)
+                            if (m.supportsVision) StatusPill("Vision", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh)
+                            if (m.supportsTools) StatusPill("Tools", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh)
+                            if (m.supportsReasoning) StatusPill("Reasoning", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh)
+                            m.embeddingDimensions?.let {
+                                StatusPill("${it}d", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh)
+                            }
+                        }
                     }
                     Switch(checked = m.enabled, onCheckedChange = { vm.toggleModelEnabled(m.id, it) })
                 }

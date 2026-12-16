@@ -77,6 +77,7 @@ data class UiState(
     val fusionPanelSize: Int = 3,
     val fusionJudgeBudgetMs: Long = 90_000L,
     val themeMode: String = "system",
+    val quickStartDismissed: Boolean = false,
     val envPreview: List<ParsedEnvKey> = emptyList(),
     val exportedBackupBlob: String? = null,
     val bannerMessage: String? = null,
@@ -140,7 +141,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     localTtsFallback = snap.settings["local_tts_fallback"] != "false",
                     fusionPanelSize = snap.settings["fusion_panel_size"]?.toIntOrNull() ?: 3,
                     fusionJudgeBudgetMs = snap.settings["fusion_judge_budget_ms"]?.toLongOrNull() ?: 90_000L,
-                    themeMode = snap.settings["theme_mode"] ?: "system"
+                    themeMode = snap.settings["theme_mode"] ?: "system",
+                    quickStartDismissed = snap.settings["guide_quick_start_dismissed"] == "true"
                 )
             }
         }
@@ -582,6 +584,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             repo.setSetting("fusion_panel_size", panelSize.coerceIn(2, 5).toString())
             repo.setSetting("fusion_judge_budget_ms", judgeBudgetMs.coerceIn(5_000L, 180_000L).toString())
             refreshAll()
+        }
+    }
+
+    fun setQuickStartDismissed(dismissed: Boolean) {
+        _ui.update { it.copy(quickStartDismissed = dismissed) }
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.setSetting("guide_quick_start_dismissed", dismissed.toString())
         }
     }
 }

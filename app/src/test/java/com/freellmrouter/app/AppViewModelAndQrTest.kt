@@ -3,6 +3,8 @@ package com.freellmrouter.app
 import com.freellmrouter.app.data.db.RouterRepository
 import com.freellmrouter.app.data.db.StoredChatMessage
 import com.freellmrouter.app.domain.model.Platform
+import com.freellmrouter.app.ui.AppTab
+import com.freellmrouter.app.ui.components.AppGuideData
 import com.freellmrouter.app.ui.components.ClientPairingHelper
 import com.freellmrouter.app.ui.components.PortValidator
 import com.freellmrouter.app.ui.components.QrEncoder
@@ -83,5 +85,19 @@ class AppViewModelAndQrTest {
             assertTrue("${platform.id} missing https keyPortalUrl", url != null && url.startsWith("https://") && url.length > 10)
         }
         assertEquals(null, Platform.CUSTOM.keyPortalUrl)
+    }
+
+    @Test
+    fun appGuideData_coversAllTabsAndFiltersByKeyword() {
+        val all = AppGuideData.topics
+        assertTrue(all.size >= 8)
+        assertEquals(AppTab.entries.toSet(), all.map { it.targetTab }.toSet())
+        assertTrue(all.all { it.title.isNotBlank() && it.summary.isNotBlank() && it.steps.size >= 3 })
+
+        assertEquals(all, AppGuideData.filterTopics("   "))
+        assertTrue(AppGuideData.filterTopics("fusion").any { it.id == "fusion_aliases" })
+        assertTrue(AppGuideData.filterTopics("/v1/messages").isNotEmpty())
+        assertTrue(AppGuideData.filterTopics("keyless").isNotEmpty())
+        assertTrue(AppGuideData.filterTopics("zzzz_nonexistent_topic").isEmpty())
     }
 }

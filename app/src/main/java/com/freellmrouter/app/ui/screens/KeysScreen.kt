@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -43,6 +42,8 @@ import com.freellmrouter.app.domain.model.KeyStatus
 import com.freellmrouter.app.domain.model.Platform
 import com.freellmrouter.app.ui.AppViewModel
 import com.freellmrouter.app.ui.UiState
+import com.freellmrouter.app.ui.components.SectionCard
+import com.freellmrouter.app.ui.components.StatusPill
 import com.freellmrouter.app.ui.components.copyPlainText
 
 @Composable
@@ -71,47 +72,60 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { showAddKey = true }) { Text("+ Add Key") }
-                OutlinedButton(onClick = { showEnvDialog = true }) { Text("Paste .env") }
-                OutlinedButton(onClick = { showExportDialog = true }) { Text("Backup Vault") }
-                OutlinedButton(onClick = { showImportBackupDialog = true }) { Text("Restore Vault") }
+            SectionCard {
+                Text("Key Vault & Free Providers", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Keys are encrypted in Android Keystore (AES-256-GCM). Tap + Add Key for direct portal links.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { showAddKey = true }, shape = RoundedCornerShape(12.dp)) { Text("+ Add Key") }
+                    OutlinedButton(onClick = { showEnvDialog = true }, shape = RoundedCornerShape(12.dp)) { Text("Paste .env") }
+                    OutlinedButton(onClick = { showExportDialog = true }, shape = RoundedCornerShape(12.dp)) { Text("Backup Vault") }
+                    OutlinedButton(onClick = { showImportBackupDialog = true }, shape = RoundedCornerShape(12.dp)) { Text("Restore Vault") }
+                }
             }
         }
 
         items(ui.keys, key = { it.id }) { key ->
-            val statusColor = when (key.status) {
-                KeyStatus.HEALTHY -> MaterialTheme.colorScheme.primary
-                KeyStatus.INVALID, KeyStatus.RATE_LIMITED -> MaterialTheme.colorScheme.error
-                KeyStatus.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant
+            val (pillTextColor, pillBgColor) = when (key.status) {
+                KeyStatus.HEALTHY -> MaterialTheme.colorScheme.onPrimaryContainer to MaterialTheme.colorScheme.primaryContainer
+                KeyStatus.INVALID, KeyStatus.RATE_LIMITED -> MaterialTheme.colorScheme.onErrorContainer to MaterialTheme.colorScheme.errorContainer
+                KeyStatus.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant to MaterialTheme.colorScheme.surfaceVariant
             }
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(key.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            SectionCard(modifier = Modifier.animateItem()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(key.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "${key.platform.displayName} · ****${key.keyHint} · ${key.status.id}",
+                                "${key.platform.displayName} · ****${key.keyHint}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = statusColor
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            key.baseUrl?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
-                            key.lastError?.let {
-                                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                            }
+                            StatusPill(
+                                label = key.status.id.uppercase(),
+                                contentColor = pillTextColor,
+                                containerColor = pillBgColor
+                            )
                         }
-                        Switch(checked = key.enabled, onCheckedChange = { vm.toggleKey(key.id, it) })
+                        key.baseUrl?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary) }
+                        key.lastError?.let {
+                            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                        }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { vm.testKey(key) }) { Text("Test Key") }
-                        OutlinedButton(onClick = { vm.syncModelsFromKey(key) }) { Text("Sync Models") }
-                        if (!key.isKeylessSentinel) {
-                            TextButton(onClick = { vm.deleteKey(key.id) }) { Text("Delete") }
-                        }
+                    Switch(checked = key.enabled, onCheckedChange = { vm.toggleKey(key.id, it) })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { vm.testKey(key) }, shape = RoundedCornerShape(12.dp)) { Text("Test Key") }
+                    OutlinedButton(onClick = { vm.syncModelsFromKey(key) }, shape = RoundedCornerShape(12.dp)) { Text("Sync Models") }
+                    if (!key.isKeylessSentinel) {
+                        TextButton(onClick = { vm.deleteKey(key.id) }) { Text("Delete") }
                     }
                 }
             }
