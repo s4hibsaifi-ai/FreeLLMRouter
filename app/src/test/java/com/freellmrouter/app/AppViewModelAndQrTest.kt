@@ -100,4 +100,15 @@ class AppViewModelAndQrTest {
         assertTrue(AppGuideData.filterTopics("keyless").isNotEmpty())
         assertTrue(AppGuideData.filterTopics("zzzz_nonexistent_topic").isEmpty())
     }
+
+    @Test
+    fun platformFilterDirectory_filtersByNameIdPortalAndKeyless() {
+        assertEquals(Platform.entries, Platform.filterDirectory("   "))
+        assertEquals(listOf(Platform.GROQ), Platform.filterDirectory("groq"))
+        assertTrue(Platform.filterDirectory("gemini").contains(Platform.GOOGLE))
+        assertEquals(listOf(Platform.LLM7), Platform.filterDirectory("token.llm7"))
+        assertEquals(listOf(Platform.KILO, Platform.OVH, Platform.AIHORDE), Platform.filterDirectory("keyless"))
+        assertTrue(Platform.filterDirectory("ollama").contains(Platform.OLLAMA))
+        assertTrue(Platform.filterDirectory("no_such_provider_xyz").isEmpty())
+    }
 }

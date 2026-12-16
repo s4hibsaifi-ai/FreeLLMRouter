@@ -16,8 +16,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -50,6 +55,7 @@ import com.freellmrouter.app.ui.components.copyPlainText
 fun KeysScreen(ui: UiState, vm: AppViewModel) {
     val context = LocalContext.current
     var showAddKey by remember { mutableStateOf(false) }
+    var providerSearch by remember { mutableStateOf("") }
     var selectedPlatform by remember { mutableStateOf(Platform.GROQ) }
     var keyLabel by remember { mutableStateOf("") }
     var rawKey by remember { mutableStateOf("") }
@@ -134,12 +140,16 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
 
     if (showAddKey) {
         val uriHandler = LocalUriHandler.current
+        val filteredProviders = remember(providerSearch) { Platform.filterDirectory(providerSearch) }
         fun openKeyPortal(url: String) {
             runCatching { uriHandler.openUri(url) }
                 .onFailure { copyPlainText(context, "Key Portal URL", url) }
         }
         AlertDialog(
-            onDismissRequest = { showAddKey = false },
+            onDismissRequest = {
+                providerSearch = ""
+                showAddKey = false
+            },
             title = { Text("Add Provider Key") },
             text = {
                 Column(
@@ -151,6 +161,22 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold
                     )
+                    OutlinedTextField(
+                        value = providerSearch,
+                        onValueChange = { providerSearch = it },
+                        placeholder = { Text("Search providers (groq, keyless, ollama)…") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (providerSearch.isNotEmpty()) {
+                                IconButton(onClick = { providerSearch = "" }) {
+                                    Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -158,7 +184,15 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Platform.entries.forEach { p ->
+                        if (filteredProviders.isEmpty()) {
+                            Text(
+                                "No providers match \"$providerSearch\".",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
+                        filteredProviders.forEach { p ->
                             val isSelected = selectedPlatform == p
                             val portalUrl = p.keyPortalUrl
                             val tierHint = when {
@@ -278,10 +312,16 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
                     rawKey = ""
                     customBaseUrl = ""
                     customModelId = ""
+                    providerSearch = ""
                     showAddKey = false
                 }) { Text("Save") }
             },
-            dismissButton = { TextButton(onClick = { showAddKey = false }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(onClick = {
+                    providerSearch = ""
+                    showAddKey = false
+                }) { Text("Cancel") }
+            }
         )
     }
 

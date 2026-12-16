@@ -34,6 +34,17 @@ enum class Platform(
     companion object {
         fun fromId(id: String): Platform? =
             entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) }
+
+        fun filterDirectory(query: String): List<Platform> {
+            val q = query.trim().lowercase()
+            if (q.isEmpty()) return entries
+            return entries.filter { p ->
+                p.displayName.lowercase().contains(q) ||
+                    p.id.lowercase().contains(q) ||
+                    (p.keyPortalUrl?.lowercase()?.contains(q) == true) ||
+                    (p.keylessSupported && "keyless".contains(q))
+            }
+        }
     }
 }
 
