@@ -319,3 +319,55 @@ sealed interface UnifiedStreamEvent {
     data object Done : UnifiedStreamEvent
     data class Error(val statusCode: Int, val message: String) : UnifiedStreamEvent
 }
+
+data class ModelQuotaInfo(
+    val activeKeyCount: Int = 0,
+    val rpmUsed: Int = 0,
+    val rpmLimit: Int? = null,
+    val rpdUsed: Int = 0,
+    val rpdLimit: Int? = null,
+    val tpmUsed: Int = 0,
+    val tpmLimit: Int? = null,
+    val tpdUsed: Int = 0,
+    val tpdLimit: Int? = null
+) {
+    val rpmRemaining: Int? get() = rpmLimit?.let { (it - rpmUsed).coerceAtLeast(0) }
+    val rpdRemaining: Int? get() = rpdLimit?.let { (it - rpdUsed).coerceAtLeast(0) }
+    val tpmRemaining: Int? get() = tpmLimit?.let { (it - tpmUsed).coerceAtLeast(0) }
+    val tpdRemaining: Int? get() = tpdLimit?.let { (it - tpdUsed).coerceAtLeast(0) }
+}
+
+data class TotalQuotaSummary(
+    val readyModelCount: Int = 0,
+    val totalModelCount: Int = 0,
+    val configuredRpdUsed: Int = 0,
+    val configuredRpdLimit: Int = 0,
+    val configuredRpmUsed: Int = 0,
+    val configuredRpmLimit: Int = 0,
+    val configuredTpdUsed: Int = 0,
+    val configuredTpdLimit: Int = 0,
+    val configuredTpmLimit: Int = 0,
+    val catalogRpdTotal: Long = 0L,
+    val catalogTpdTotal: Long = 0L
+)
+
+data class QuotaBoard(
+    val perModel: Map<String, ModelQuotaInfo> = emptyMap(),
+    val total: TotalQuotaSummary = TotalQuotaSummary()
+)
+
+object QuotaFormatter {
+    fun formatCount(value: Long): String = when {
+        value >= 1_000_000L -> {
+            val s = String.format(java.util.Locale.US, "%.1f", value / 1_000_000.0).removeSuffix(".0")
+            "${s}M"
+        }
+        value >= 1_000L -> {
+            val s = String.format(java.util.Locale.US, "%.1f", value / 1_000.0).removeSuffix(".0")
+            "${s}K"
+        }
+        else -> value.toString()
+    }
+
+    fun formatCount(value: Int): String = formatCount(value.toLong())
+}

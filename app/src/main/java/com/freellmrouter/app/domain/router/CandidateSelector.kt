@@ -6,7 +6,10 @@ import com.freellmrouter.app.domain.model.ExecutionStatus
 import com.freellmrouter.app.domain.model.KeyRecord
 import com.freellmrouter.app.domain.model.KeyStatus
 import com.freellmrouter.app.domain.model.Modality
+import com.freellmrouter.app.domain.model.ModelQuotaInfo
+import com.freellmrouter.app.domain.model.QuotaBoard
 import com.freellmrouter.app.domain.model.RoutingStrategy
+import com.freellmrouter.app.domain.model.TotalQuotaSummary
 
 class StickySessionStore(
     private val clock: () -> Long = System::currentTimeMillis,
@@ -70,6 +73,92 @@ class CandidateSelector(
             !cooldowns.isCoolingDown(key.id, model.id) && ledger.canAccept(key.id, model)
         }
         return if (hasReady) ExecutionStatus.READY else ExecutionStatus.EXHAUSTED
+    }
+
+    fun summarizeQuotas(snapshot: RouterSnapshot): QuotaBoard {
+        val perModel = LinkedHashMap<String, ModelQuotaInfo>(snapshot.models.size)
+        var readyCount = 0
+        var confRpdUsed = 0
+        var confRpdLimit = 0
+        var confRpmUsed = 0
+        var confRpmLimit = 0
+        var confTpdUsed = 0
+        var confTpdLimit = 0
+        var confTpmLimit = 0
+        var catalogRpdTotal = 0L
+        var catalogTpdTotal = 0L
+
+        for (model in snapshot.models) {
+            if (model.enabled) {
+                model.rpdLimit?.let { catalogRpdTotal += it }
+                model.tpdLimit?.let { catalogTpdTotal += it }
+            }
+            val matchingKeys = if (model.enabled) eligibleKeysForModel(model, snapshot.keys) else emptyList()
+            val mult = matchingKeys.size.coerceAtLeast(1)
+            var rpmUsed = 0
+            var tpmUsed = 0
+            var rpdUsed = 0
+            var tpdUsed = 0
+            matchingKeys.forEach { key ->
+                val u = ledger.usageFor(key.id, model)
+                rpmUsed += u.rpmUsed
+                tpmUsed += u.tpmUsed
+                rpdUsed += u.rpdUsed
+                tpdUsed += u.tpdUsed
+            }
+            val info = ModelQuotaInfo(
+                activeKeyCount = matchingKeys.size,
+                rpmUsed = rpmUsed,
+                rpmLimit = model.rpmLimit?.times(mult),
+                rpdUsed = rpdUsed,
+                rpdLimit = model.rpdLimit?.times(mult),
+                tpmUsed = tpmUsed,
+                tpmLimit = model.tpmLimit?.times(mult),
+                tpdUsed = tpdUsed,
+                tpdLimit = model.tpdLimit?.times(mult)
+            )
+            perModel[model.id] = info
+
+            if (model.enabled && matchingKeys.isNotEmpty()) {
+                val hasReady = matchingKeys.any { key ->
+                    !cooldowns.isCoolingDown(key.id, model.id) && ledger.canAccept(key.id, model)
+                }
+                if (hasReady) {
+                    readyCount++
+                    if (info.rpdLimit != null) {
+                        confRpdLimit += info.rpdLimit
+                        confRpdUsed += info.rpdUsed
+                    }
+                    if (info.rpmLimit != null) {
+                        confRpmLimit += info.rpmLimit
+                        confRpmUsed += info.rpmUsed
+                    }
+                    if (info.tpdLimit != null) {
+                        confTpdLimit += info.tpdLimit
+                        confTpdUsed += info.tpdUsed
+                    }
+                    if (info.tpmLimit != null) {
+                        confTpmLimit += info.tpmLimit
+                    }
+                }
+            }
+        }
+        return QuotaBoard(
+            perModel = perModel,
+            total = TotalQuotaSummary(
+                readyModelCount = readyCount,
+                totalModelCount = snapshot.models.size,
+                configuredRpdUsed = confRpdUsed,
+                configuredRpdLimit = confRpdLimit,
+                configuredRpmUsed = confRpmUsed,
+                configuredRpmLimit = confRpmLimit,
+                configuredTpdUsed = confTpdUsed,
+                configuredTpdLimit = confTpdLimit,
+                configuredTpmLimit = confTpmLimit,
+                catalogRpdTotal = catalogRpdTotal,
+                catalogTpdTotal = catalogTpdTotal
+            )
+        )
     }
 
     fun selectCandidates(request: RouteRequest, snapshot: RouterSnapshot): SelectionResult {

@@ -7,6 +7,7 @@ import com.freellmrouter.app.domain.model.KeyRecord
 import com.freellmrouter.app.domain.model.KeyStatus
 import com.freellmrouter.app.domain.model.Modality
 import com.freellmrouter.app.domain.model.Platform
+import com.freellmrouter.app.domain.model.QuotaFormatter
 import com.freellmrouter.app.domain.model.RoutingStrategy
 import com.freellmrouter.app.domain.router.CandidateSelector
 import com.freellmrouter.app.domain.router.CooldownManager
@@ -232,5 +233,62 @@ class RouterSelectionTest {
 
         now += 2 * 60 * 1000L
         assertNull(sticky.getPinned("sess-1"))
+    }
+
+    @Test
+    fun candidateSelector_computesPerModelAndTotalQuotaSummary() {
+        val now = 1_700_000_000_000L
+        val ledger = RateLedger({ now }, InMemoryLedgerStore())
+        val selector = CandidateSelector(ledger, CooldownManager({ now }), StickySessionStore({ now }))
+
+        // Two Groq keys double the pooled quota for groq/llama
+        val groqModel = chatModel("groq/llama", Platform.GROQ, rpm = 30, rpd = 1000).copy(tpmLimit = 6000, tpdLimit = 100_000)
+        val unconfiguredGoogle = chatModel("gemini-2.5-flash", Platform.GOOGLE, rpm = 10, rpd = 250).copy(tpdLimit = 500_000)
+        val kiloKeyless = chatModel("kilo-auto/free", Platform.KILO, rpm = 15, rpd = 2000)
+
+        assertTrue(ledger.reserveAndRecord(1L, groqModel, promptTokens = 400, completionTokens = 100))
+        assertTrue(ledger.reserveAndRecord(3L, kiloKeyless, promptTokens = 50, completionTokens = 25))
+
+        val snap = RouterSnapshot(
+            models = listOf(groqModel, unconfiguredGoogle, kiloKeyless),
+            keys = listOf(
+                key(1L, Platform.GROQ, keyless = false),
+                key(2L, Platform.GROQ, keyless = false),
+                key(3L, Platform.KILO, keyless = true)
+            ),
+            profiles = emptyMap(),
+            activeProfile = "default",
+            aliases = emptyMap(),
+            settings = emptyMap()
+        )
+
+        val board = selector.summarizeQuotas(snap)
+        val groqQuota = board.perModel["groq/llama"]!!
+        assertEquals(2, groqQuota.activeKeyCount)
+        assertEquals(1, groqQuota.rpdUsed)
+        assertEquals(2000, groqQuota.rpdLimit)
+        assertEquals(1999, groqQuota.rpdRemaining)
+        assertEquals(500, groqQuota.tpdUsed)
+        assertEquals(200_000, groqQuota.tpdLimit)
+
+        val googleQuota = board.perModel["gemini-2.5-flash"]!!
+        assertEquals(0, googleQuota.activeKeyCount)
+        assertEquals(0, googleQuota.rpdUsed)
+        assertEquals(250, googleQuota.rpdLimit)
+
+        assertEquals(2, board.total.readyModelCount)
+        assertEquals(3, board.total.totalModelCount)
+        assertEquals(2, board.total.configuredRpdUsed)
+        assertEquals(4000, board.total.configuredRpdLimit)
+        assertEquals(75, board.total.configuredRpmLimit)
+        assertEquals(500, board.total.configuredTpdUsed)
+        assertEquals(200_000, board.total.configuredTpdLimit)
+        assertEquals(3250L, board.total.catalogRpdTotal)
+        assertEquals(600_000L, board.total.catalogTpdTotal)
+
+        assertEquals("950", QuotaFormatter.formatCount(950))
+        assertEquals("2K", QuotaFormatter.formatCount(2000))
+        assertEquals("14.4K", QuotaFormatter.formatCount(14_400))
+        assertEquals("1.5M", QuotaFormatter.formatCount(1_500_000))
     }
 }

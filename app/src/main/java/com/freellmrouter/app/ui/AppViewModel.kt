@@ -21,7 +21,9 @@ import com.freellmrouter.app.domain.model.ContentPart
 import com.freellmrouter.app.domain.model.ExecutionStatus
 import com.freellmrouter.app.domain.model.KeyRecord
 import com.freellmrouter.app.domain.model.KeyStatus
+import com.freellmrouter.app.domain.model.ModelQuotaInfo
 import com.freellmrouter.app.domain.model.Platform
+import com.freellmrouter.app.domain.model.TotalQuotaSummary
 import com.freellmrouter.app.domain.model.UnifiedChatRequest
 import com.freellmrouter.app.domain.model.UnifiedStreamEvent
 import com.freellmrouter.app.domain.router.RequestMeta
@@ -56,6 +58,8 @@ data class UiState(
     val tokens: List<ServerTokenInfo> = emptyList(),
     val models: List<CatalogModel> = emptyList(),
     val modelStatuses: Map<String, ExecutionStatus> = emptyMap(),
+    val modelQuotas: Map<String, ModelQuotaInfo> = emptyMap(),
+    val totalQuota: TotalQuotaSummary = TotalQuotaSummary(),
     val profiles: List<ProfileSummary> = emptyList(),
     val activeProfile: String = "default",
     val routingStrategy: String = "balanced",
@@ -105,6 +109,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val snap = repo.snapshot()
             val statuses = snap.models.associate { it.id to components.selector.executionStatus(it, snap) }
+            val quotaBoard = components.selector.summarizeQuotas(snap)
             val tokens = repo.listServerTokens()
             val profiles = repo.listProfiles()
             val convos = repo.listConversations()
@@ -125,6 +130,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     tokens = tokens,
                     models = snap.models,
                     modelStatuses = statuses,
+                    modelQuotas = quotaBoard.perModel,
+                    totalQuota = quotaBoard.total,
                     profiles = profiles,
                     activeProfile = snap.activeProfile,
                     routingStrategy = snap.settings["routing_strategy"] ?: "balanced",

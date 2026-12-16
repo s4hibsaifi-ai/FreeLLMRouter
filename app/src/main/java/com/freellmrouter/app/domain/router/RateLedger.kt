@@ -92,6 +92,25 @@ class RateLedger(
         return true
     }
 
+    data class KeyModelUsage(
+        val rpmUsed: Int = 0,
+        val tpmUsed: Int = 0,
+        val rpdUsed: Int = 0,
+        val tpdUsed: Int = 0
+    )
+
+    fun usageFor(keyId: Long, model: CatalogModel): KeyModelUsage = synchronized(lock) {
+        val nowMs = clock()
+        val minEntry = entries[cacheKey(keyId, model.id, WIN_RPM, minuteBucketKey(nowMs))]
+        val (rpdUsed, tpdUsed) = dailyTotals(keyId, model, nowMs)
+        KeyModelUsage(
+            rpmUsed = minEntry?.requestCount ?: 0,
+            tpmUsed = minEntry?.tokenCount ?: 0,
+            rpdUsed = rpdUsed,
+            tpdUsed = tpdUsed
+        )
+    }
+
     fun reserveAndRecord(
         keyId: Long,
         model: CatalogModel,

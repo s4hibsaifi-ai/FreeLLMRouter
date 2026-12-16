@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -17,6 +18,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -30,12 +32,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.freellmrouter.app.domain.model.ExecutionStatus
 import com.freellmrouter.app.domain.model.Modality
+import com.freellmrouter.app.domain.model.ModelQuotaInfo
+import com.freellmrouter.app.domain.model.QuotaFormatter
 import com.freellmrouter.app.ui.AppViewModel
 import com.freellmrouter.app.ui.UiState
+import com.freellmrouter.app.ui.components.KpiMetricTile
 import com.freellmrouter.app.ui.components.SectionCard
 import com.freellmrouter.app.ui.components.StatusPill
 
@@ -77,6 +83,73 @@ fun ModelsScreen(ui: UiState, vm: AppViewModel) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            val q = ui.totalQuota
+            val rpdRem = (q.configuredRpdLimit - q.configuredRpdUsed).coerceAtLeast(0)
+            val rpmRem = (q.configuredRpmLimit - q.configuredRpmUsed).coerceAtLeast(0)
+            val rpdFraction = if (q.configuredRpdLimit > 0) {
+                (q.configuredRpdUsed.toFloat() / q.configuredRpdLimit.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+            SectionCard(
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Total Quota Pool", style = MaterialTheme.typography.titleMedium)
+                    StatusPill(
+                        label = "${q.readyModelCount} / ${q.totalModelCount} ready",
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    KpiMetricTile(
+                        label = "Active Daily Quota",
+                        value = "${QuotaFormatter.formatCount(rpdRem)} left",
+                        hint = "${QuotaFormatter.formatCount(q.configuredRpdUsed)} / ${QuotaFormatter.formatCount(q.configuredRpdLimit)} req/day",
+                        accent = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    KpiMetricTile(
+                        label = "Active Speed Cap",
+                        value = "${QuotaFormatter.formatCount(rpmRem)} left",
+                        hint = "${QuotaFormatter.formatCount(q.configuredRpmUsed)} / ${QuotaFormatter.formatCount(q.configuredRpmLimit)} rpm",
+                        accent = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (q.configuredRpdLimit > 0) {
+                    LinearProgressIndicator(
+                        progress = { rpdFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                    )
+                }
+                if (q.configuredTpdLimit > 0) {
+                    val tpdRem = (q.configuredTpdLimit - q.configuredTpdUsed).coerceAtLeast(0)
+                    Text(
+                        "Daily Token Pool: ${QuotaFormatter.formatCount(tpdRem)} left / ${QuotaFormatter.formatCount(q.configuredTpdLimit)} tok/day (${QuotaFormatter.formatCount(q.configuredTpmLimit)} tpm)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    buildString {
+                        append("Catalog Total (1×/provider): ${QuotaFormatter.formatCount(q.catalogRpdTotal)} req/day")
+                        if (q.catalogTpdTotal > 0L) append(" · ${QuotaFormatter.formatCount(q.catalogTpdTotal)} tok/day")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
         item {
             SectionCard {
                 Row(
@@ -179,10 +252,33 @@ fun ModelsScreen(ui: UiState, vm: AppViewModel) {
 
         items(filteredModels, key = { it.id }) { m ->
             val st = ui.modelStatuses[m.id] ?: ExecutionStatus.NEEDS_KEY
+            val q = ui.modelQuotas[m.id] ?: ModelQuotaInfo(
+                rpmLimit = m.rpmLimit,
+                rpdLimit = m.rpdLimit,
+                tpmLimit = m.tpmLimit,
+                tpdLimit = m.tpdLimit
+            )
             val (pillTextColor, pillBgColor) = when (st) {
                 ExecutionStatus.READY -> MaterialTheme.colorScheme.onPrimaryContainer to MaterialTheme.colorScheme.primaryContainer
                 ExecutionStatus.EXHAUSTED -> MaterialTheme.colorScheme.onErrorContainer to MaterialTheme.colorScheme.errorContainer
                 ExecutionStatus.NEEDS_KEY -> MaterialTheme.colorScheme.onSurfaceVariant to MaterialTheme.colorScheme.surfaceVariant
+            }
+            val quotaSummary = buildList {
+                q.rpdLimit?.let { lim ->
+                    add("Day: ${QuotaFormatter.formatCount(q.rpdRemaining ?: 0)} left (${QuotaFormatter.formatCount(q.rpdUsed)}/${QuotaFormatter.formatCount(lim)})")
+                }
+                q.rpmLimit?.let { lim ->
+                    add("${q.rpmUsed}/${QuotaFormatter.formatCount(lim)} rpm")
+                }
+                q.tpdLimit?.let { lim ->
+                    add("${QuotaFormatter.formatCount(q.tpdUsed)}/${QuotaFormatter.formatCount(lim)} tok/d")
+                }
+                q.tpmLimit?.let { lim ->
+                    add("${QuotaFormatter.formatCount(q.tpmUsed)}/${QuotaFormatter.formatCount(lim)} tpm")
+                }
+                if (q.activeKeyCount > 1) add("${q.activeKeyCount}× keys")
+            }.joinToString(" · ").ifEmpty {
+                "Quota: provider-managed · Used today: ${q.rpdUsed} req · ${QuotaFormatter.formatCount(q.tpdUsed)} tok"
             }
             SectionCard(modifier = Modifier.animateItem()) {
                 Row(
@@ -197,6 +293,21 @@ fun ModelsScreen(ui: UiState, vm: AppViewModel) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Text(
+                            quotaSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (st == ExecutionStatus.READY) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (q.rpdLimit != null && q.rpdLimit > 0) {
+                            val ratio = (q.rpdUsed.toFloat() / q.rpdLimit.toFloat()).coerceIn(0f, 1f)
+                            LinearProgressIndicator(
+                                progress = { ratio },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                            )
+                        }
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
