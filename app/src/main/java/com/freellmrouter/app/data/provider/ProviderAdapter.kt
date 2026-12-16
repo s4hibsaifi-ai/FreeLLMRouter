@@ -1,0 +1,265 @@
+package com.freellmrouter.app.data.provider
+
+import com.freellmrouter.app.domain.model.Platform
+import com.freellmrouter.app.domain.model.UnifiedChatRequest
+import com.freellmrouter.app.domain.model.UnifiedChatResponse
+import com.freellmrouter.app.domain.model.UnifiedStreamEvent
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okio.BufferedSource
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+data class ProviderCallContext(
+    val platform: Platform,
+    val apiKey: String,
+    val upstreamModelId: String,
+    val canonicalModelId: String,
+    val baseUrlOverride: String? = null,
+    val validateUrlOverride: String? = null,
+    val keyId: Long = 0L,
+    val timeoutMs: Long = 30_000L
+)
+
+sealed interface KeyValidationStatus {
+    data class Valid(val resolvedBaseUrl: String? = null) : KeyValidationStatus
+    data class Invalid(val statusCode: Int, val reason: String) : KeyValidationStatus
+    data class RateLimited(val reason: String) : KeyValidationStatus
+    data class Inconclusive(val reason: String) : KeyValidationStatus
+}
+
+class ProviderHttpException(
+    val statusCode: Int,
+    val body: String,
+    val retryAfterSec: Long? = null,
+    val dailyQuotaExhausted: Boolean = false,
+    val responseHeaders: Map<String, String> = emptyMap(),
+    message: String = "HTTP $statusCode: ${body.take(200)}"
+) : RuntimeException(message)
+
+interface ProviderAdapter {
+    suspend fun chat(ctx: ProviderCallContext, req: UnifiedChatRequest): UnifiedChatResponse
+    fun chatStream(ctx: ProviderCallContext, req: UnifiedChatRequest): Flow<UnifiedStreamEvent>
+    suspend fun validateKey(ctx: ProviderCallContext): KeyValidationStatus
+    suspend fun fetchModels(ctx: ProviderCallContext): List<String>
+}
+
+class ProviderRegistry(
+    private val client: OkHttpClient
+) {
+    private val adapters: Map<Platform, ProviderAdapter> = mapOf(
+        Platform.KILO to OpenAICompatAdapter(
+            client,
+            OpenAICompatConfig(
+                platform = Platform.KILO,
+                baseUrl = Platform.KILO.defaultBaseUrl,
+                validateUrl = "https://api.kilo.ai/api/gateway/models",
+                keyless = true
+            )
+        ),
+        Platform.OVH to OpenAICompatAdapter(
+            client,
+            OpenAICompatConfig(platform = Platform.OVH, baseUrl = Platform.OVH.defaultBaseUrl, keyless = true)
+        ),
+        Platform.AIHORDE to AIHordeAdapter(client),
+        Platform.GOOGLE to GoogleGeminiAdapter(client),
+        Platform.GROQ to OpenAICompatAdapter(
+            client,
+            OpenAICompatConfig(platform = Platform.GROQ, baseUrl = Platform.GROQ.defaultBaseUrl)
+        ),
+        Platform.CEREBRAS to OpenAICompatAdapter(
+            client,
+            OpenAICompatConfig(platform = Platform.CEREBRAS, baseUrl = Platform.CEREBRAS.defaultBaseUrl)
+        ),
+        Platform.OPENROUTER to OpenAICompatAdapter(
+            client,
+            OpenAICompatConfig(
+                platform = Platform.OPENROUTER,
+                baseUrl = Platform.OPENROUTER.defaultBaseUrl,
+                extraHeaders = mapOf("HTTP-Referer" to "http://localhost:3001", "X-Title" to "FreeLLMRouter")
+            )
+        ),
+        Platform.MISTRAL to OpenAICompatAdapter(
+            client,
+            OpenAICompatConfig(platform = Platform.MISTRAL, baseUrl = Platform.MISTRAL.defaultBaseUrl)
+        ),
+        Platform.NVIDIA to OpenAICompatAdapter(
+            client,
+            OpenAICompatConfig(
+                platform = Platform.NVIDIA,
+                baseUrl = Platform.NVIDIA.defaultBaseUrl,
+                forceSingleToolCall = true,
+                defaultTimeoutMs = 180_000L
+            )
+        ),
+        Platform.CLOUDFLARE to CloudflareAdapter(client),
+        Platform.COHERE to OpenAICompatAdapter(
+            client,
+            OpenAICompatConfig(platform = Platform.COHERE, baseUrl = Platform.COHERE.defaultBaseUrl)
+        ),
+        Platform.HUGGINGFACE to OpenAICompatAdapter(
+            client,
+            OpenAICompatConfig(platform = Platform.HUGGINGFACE, baseUrl = Platform.HUGGINGFACE.defaultBaseUrl)
+        ),
+        Platform.OLLAMA to OpenAICompatAdapter(
+            client,
+            OpenAICompatConfig(
+                platform = Platform.OLLAMA,
+                baseUrl = Platform.OLLAMA.defaultBaseUrl,
+                defaultTimeoutMs = 120_000L
+            )
+        ),
+        Platform.POLLINATIONS to PollinationsAdapter(client),
+        Platform.ZHIPU to ZhipuAdapter(client),
+        Platform.LLM7 to OpenAICompatAdapter(
+            client,
+            OpenAICompatConfig(platform = Platform.LLM7, baseUrl = Platform.LLM7.defaultBaseUrl)
+        ),
+        Platform.CUSTOM to OpenAICompatAdapter(
+            client,
+            OpenAICompatConfig(platform = Platform.CUSTOM, baseUrl = "", defaultTimeoutMs = 120_000L)
+        )
+    )
+
+    fun adapterFor(platform: Platform): ProviderAdapter =
+        adapters[platform] ?: error("No adapter registered for $platform")
+}
+
+internal object HttpSupport {
+    val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+    }
+
+    fun clientWithTimeout(base: OkHttpClient, timeoutMs: Long): OkHttpClient {
+        val ms = timeoutMs.coerceAtLeast(1_000L)
+        return if (base.readTimeoutMillis.toLong() == ms) base
+        else base.newBuilder()
+            .callTimeout(ms, TimeUnit.MILLISECONDS)
+            .readTimeout(ms, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    suspend fun execute(client: OkHttpClient, request: Request): Pair<Int, Pair<Map<String, String>, String>> =
+        suspendCancellableCoroutine { cont ->
+            val call = client.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (!cont.isCancelled) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { res ->
+                        val body = res.body.string()
+                        val hdrs = res.headers.toMultimap().mapValues { it.value.firstOrNull().orEmpty() }
+                        if (!res.isSuccessful) {
+                            val retryAfter = res.header("Retry-After")?.trim()?.toLongOrNull()
+                            cont.resumeWithException(
+                                ProviderHttpException(
+                                    statusCode = res.code,
+                                    body = body,
+                                    retryAfterSec = retryAfter,
+                                    responseHeaders = hdrs
+                                )
+                            )
+                        } else {
+                            cont.resume(res.code to (hdrs to body))
+                        }
+                    }
+                }
+            })
+        }
+
+    suspend fun executeBytes(client: OkHttpClient, request: Request): Pair<String?, ByteArray> =
+        suspendCancellableCoroutine { cont ->
+            val call = client.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (!cont.isCancelled) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { res ->
+                        if (!res.isSuccessful) {
+                            val err = res.body.string()
+                            cont.resumeWithException(
+                                ProviderHttpException(
+                                    statusCode = res.code,
+                                    body = err,
+                                    retryAfterSec = res.header("Retry-After")?.trim()?.toLongOrNull()
+                                )
+                            )
+                        } else {
+                            cont.resume(res.header("Content-Type") to res.body.bytes())
+                        }
+                    }
+                }
+            })
+        }
+
+    fun streamSseData(client: OkHttpClient, request: Request): Flow<String> = callbackFlow {
+        val call = client.newCall(request)
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (isActive) close(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { res ->
+                    if (!res.isSuccessful) {
+                        val err = res.body.string()
+                        close(
+                            ProviderHttpException(
+                                statusCode = res.code,
+                                body = err,
+                                retryAfterSec = res.header("Retry-After")?.trim()?.toLongOrNull()
+                            )
+                        )
+                        return
+                    }
+                    val source: BufferedSource = res.body.source()
+                    try {
+                        val dataLines = mutableListOf<String>()
+                        while (!source.exhausted() && isActive) {
+                            val line = source.readUtf8Line() ?: break
+                            when {
+                                line.isEmpty() -> {
+                                    if (dataLines.isNotEmpty()) {
+                                        trySend(dataLines.joinToString("\n"))
+                                        dataLines.clear()
+                                    }
+                                }
+                                line.startsWith("data:") -> {
+                                    dataLines += line.removePrefix("data:").trimStart()
+                                }
+                            }
+                        }
+                        if (dataLines.isNotEmpty() && isActive) {
+                            trySend(dataLines.joinToString("\n"))
+                        }
+                        close()
+                    } catch (e: CancellationException) {
+                        close(e)
+                    } catch (e: Exception) {
+                        if (isActive) close(e)
+                    }
+                }
+            }
+        })
+        awaitClose { call.cancel() }
+    }
+}
