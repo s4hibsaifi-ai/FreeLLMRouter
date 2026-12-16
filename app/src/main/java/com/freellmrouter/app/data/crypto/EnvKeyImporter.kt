@@ -34,7 +34,22 @@ object EnvKeyImporter {
         "LLM7" to Platform.LLM7,
         "AIHORDE" to Platform.AIHORDE,
         "OVH" to Platform.OVH,
-        "KILO" to Platform.KILO
+        "KILO" to Platform.KILO,
+        "SILICONFLOW" to Platform.SILICONFLOW,
+        "REQUESTY" to Platform.REQUESTY,
+        "ROUTEWAY" to Platform.ROUTEWAY,
+        "SAMBANOVA" to Platform.SAMBANOVA,
+        "FIREWORKS" to Platform.FIREWORKS,
+        "TOGETHER" to Platform.TOGETHER,
+        "DEEPINFRA" to Platform.DEEPINFRA,
+        "DEEPSEEK" to Platform.DEEPSEEK,
+        "SCALEWAY" to Platform.SCALEWAY,
+        "NEBIUS" to Platform.NEBIUS,
+        "HYPERBOLIC" to Platform.HYPERBOLIC,
+        "NOVITA" to Platform.NOVITA,
+        "DASHSCOPE" to Platform.ALIBABA,
+        "MODELSCOPE" to Platform.MODELSCOPE,
+        "CHUTES" to Platform.CHUTES
     )
 
     private fun detectPlatform(name: String, value: String): Platform? {

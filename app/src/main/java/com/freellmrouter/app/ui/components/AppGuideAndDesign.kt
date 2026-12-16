@@ -86,7 +86,7 @@ object AppGuideData {
             targetLabel = "Open Server",
             steps = listOf(
                 "Exposes OpenAI (/v1/*), Anthropic (/v1/messages), and Gemini (/v1beta/*) compatible endpoints over one local gateway.",
-                "Combines zero-key defaults (Kilo Gateway, OVH AI Endpoints, AI Horde) with 13 free BYOK cloud providers and unlimited custom/local endpoints.",
+                "Combines zero-key defaults (Kilo Gateway, OVH AI Endpoints, AI Horde) with 55+ free-tier & trial providers and unlimited custom/local endpoints.",
                 "Automatically tracks RPM, RPD, TPM, and TPD budgets and fails over across models on 429/5xx errors without losing client sessions.",
                 "Encrypts every saved API key and client token on-device with Android Keystore AES-256-GCM and sends zero external telemetry."
             ),

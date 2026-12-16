@@ -287,7 +287,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun addKey(platform: Platform, label: String, rawApiKey: String, customBaseUrl: String?, customModelId: String?) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                repo.addKey(platform, label, rawApiKey, customBaseUrl)
+                val insertedId = repo.addKey(platform, label, rawApiKey, customBaseUrl)
+                var syncedCount = 0
                 if (platform == Platform.CUSTOM && !customModelId.isNullOrBlank()) {
                     val m = CatalogModel(
                         id = "custom/${customModelId.trim()}",
@@ -298,9 +299,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         isKeyless = rawApiKey.isBlank()
                     )
                     repo.upsertModels(listOf(m))
+                } else if (platform != Platform.CUSTOM && rawApiKey.isNotBlank() && repo.snapshot().models.none { it.platform == platform }) {
+                    val key = repo.listKeys().firstOrNull { it.id == insertedId }
+                    if (key != null) {
+                        runCatching {
+                            val raw = repo.decryptKey(key)
+                            val ctx = ProviderCallContext(platform, raw, "", "", key.baseUrl, keyId = key.id)
+                            val ids = components.registry.adapterFor(platform).fetchModels(ctx)
+                            val jsonPayload = """{"data":[${ids.joinToString(",") { "{\"id\":\"${it.replace("\"", "")}\"}" }}]}"""
+                            val parsed = CatalogLoader.parseOpenAiModelsList(platform, jsonPayload)
+                            if (parsed.isNotEmpty()) {
+                                repo.upsertModels(parsed)
+                                syncedCount = parsed.size
+                            }
+                        }
+                    }
                 }
                 refreshAll()
-                showBanner("Saved ${platform.displayName} key")
+                val suffix = if (syncedCount > 0) " (synced $syncedCount models)" else ""
+                showBanner("Saved ${platform.displayName} key$suffix")
             } catch (e: Exception) {
                 showBanner(e.message ?: "Invalid key", isError = true)
             }

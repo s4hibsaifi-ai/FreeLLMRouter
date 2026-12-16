@@ -2,12 +2,15 @@ package com.freellmrouter.app
 
 import com.freellmrouter.app.data.db.RouterRepository
 import com.freellmrouter.app.data.db.StoredChatMessage
+import com.freellmrouter.app.data.provider.ProviderRegistry
+import com.freellmrouter.app.domain.model.CardFilter
 import com.freellmrouter.app.domain.model.Platform
 import com.freellmrouter.app.ui.AppTab
 import com.freellmrouter.app.ui.components.AppGuideData
 import com.freellmrouter.app.ui.components.ClientPairingHelper
 import com.freellmrouter.app.ui.components.PortValidator
 import com.freellmrouter.app.ui.components.QrEncoder
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -79,10 +82,17 @@ class AppViewModelAndQrTest {
     @Test
     fun platformDirectory_exposesValidHttpsKeyPortalLinksForEveryHostedProvider() {
         val hosted = Platform.entries.filter { it != Platform.CUSTOM }
-        assertEquals(16, hosted.size)
-        hosted.forEach { platform ->
-            val url = platform.keyPortalUrl
-            assertTrue("${platform.id} missing https keyPortalUrl", url != null && url.startsWith("https://") && url.length > 10)
+        assertTrue("Expected expanded free provider list (>= 45)", hosted.size >= 45)
+        val registry = ProviderRegistry(OkHttpClient())
+        Platform.entries.forEach { platform ->
+            assertTrue("${platform.id} missing tierNote", platform.tierNote.isNotBlank())
+            registry.adapterFor(platform)
+            if (platform != Platform.CUSTOM) {
+                val base = platform.defaultBaseUrl
+                assertTrue("${platform.id} missing https defaultBaseUrl", base.startsWith("https://"))
+                val url = platform.keyPortalUrl
+                assertTrue("${platform.id} missing https keyPortalUrl", url != null && url.startsWith("https://") && url.length > 10)
+            }
         }
         assertEquals(null, Platform.CUSTOM.keyPortalUrl)
     }
@@ -103,11 +113,22 @@ class AppViewModelAndQrTest {
 
     @Test
     fun platformFilterDirectory_filtersByNameIdPortalAndKeyless() {
-        assertEquals(Platform.entries, Platform.filterDirectory("   "))
-        assertEquals(listOf(Platform.GROQ), Platform.filterDirectory("groq"))
-        assertTrue(Platform.filterDirectory("gemini").contains(Platform.GOOGLE))
+        val noCard = Platform.filterDirectory("", CardFilter.NO_CARD)
+        val cardRequired = Platform.filterDirectory("", CardFilter.CARD_REQUIRED)
+        assertTrue(noCard.isNotEmpty())
+        assertTrue(cardRequired.isNotEmpty())
+        assertTrue(noCard.all { !it.cardRequired })
+        assertTrue(cardRequired.all { it.cardRequired })
+        assertEquals(Platform.entries.size, noCard.size + cardRequired.size)
+
+        assertEquals(Platform.entries, Platform.filterDirectory("   ", CardFilter.ALL))
+        assertEquals(listOf(Platform.GROQ), Platform.filterDirectory("groq", CardFilter.NO_CARD))
+        assertTrue(Platform.filterDirectory("groq", CardFilter.CARD_REQUIRED).isEmpty())
+        assertTrue(Platform.filterDirectory("fireworks", CardFilter.CARD_REQUIRED).contains(Platform.FIREWORKS))
+        assertTrue(Platform.filterDirectory("fireworks", CardFilter.NO_CARD).isEmpty())
+        assertTrue(Platform.filterDirectory("gemini", CardFilter.NO_CARD).contains(Platform.GOOGLE))
         assertEquals(listOf(Platform.LLM7), Platform.filterDirectory("token.llm7"))
-        assertEquals(listOf(Platform.KILO, Platform.OVH, Platform.AIHORDE), Platform.filterDirectory("keyless"))
+        assertTrue(Platform.filterDirectory("keyless", CardFilter.NO_CARD).containsAll(listOf(Platform.KILO, Platform.OVH, Platform.AIHORDE)))
         assertTrue(Platform.filterDirectory("ollama").contains(Platform.OLLAMA))
         assertTrue(Platform.filterDirectory("no_such_provider_xyz").isEmpty())
     }

@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.freellmrouter.app.domain.model.CardFilter
 import com.freellmrouter.app.domain.model.KeyStatus
 import com.freellmrouter.app.domain.model.Platform
 import com.freellmrouter.app.ui.AppViewModel
@@ -56,6 +58,7 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
     val context = LocalContext.current
     var showAddKey by remember { mutableStateOf(false) }
     var providerSearch by remember { mutableStateOf("") }
+    var cardFilter by remember { mutableStateOf(CardFilter.ALL) }
     var selectedPlatform by remember { mutableStateOf(Platform.GROQ) }
     var keyLabel by remember { mutableStateOf("") }
     var rawKey by remember { mutableStateOf("") }
@@ -140,7 +143,9 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
 
     if (showAddKey) {
         val uriHandler = LocalUriHandler.current
-        val filteredProviders = remember(providerSearch) { Platform.filterDirectory(providerSearch) }
+        val filteredProviders = remember(providerSearch, cardFilter) { Platform.filterDirectory(providerSearch, cardFilter) }
+        val noCardCount = remember { Platform.entries.count { !it.cardRequired } }
+        val cardRequiredCount = remember { Platform.entries.count { it.cardRequired } }
         fun openKeyPortal(url: String) {
             runCatching { uriHandler.openUri(url) }
                 .onFailure { copyPlainText(context, "Key Portal URL", url) }
@@ -148,23 +153,41 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
         AlertDialog(
             onDismissRequest = {
                 providerSearch = ""
+                cardFilter = CardFilter.ALL
                 showAddKey = false
             },
-            title = { Text("Add Provider Key") },
+            title = { Text("Add Provider Key (${filteredProviders.size})") },
             text = {
                 Column(
                     modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        "Free key providers (tap a provider to select, tap its link to fetch a key):",
+                        "All free & trial providers (filter by card requirement, search, or tap Get Key):",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CardFilter.entries.forEach { filter ->
+                            val count = when (filter) {
+                                CardFilter.ALL -> Platform.entries.size
+                                CardFilter.NO_CARD -> noCardCount
+                                CardFilter.CARD_REQUIRED -> cardRequiredCount
+                            }
+                            FilterChip(
+                                selected = cardFilter == filter,
+                                onClick = { cardFilter = filter },
+                                label = { Text("${filter.label} ($count)") }
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = providerSearch,
                         onValueChange = { providerSearch = it },
-                        placeholder = { Text("Search providers (groq, keyless, ollama)…") },
+                        placeholder = { Text("Search ${Platform.entries.size} providers (groq, keyless, fireworks)…") },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         trailingIcon = {
                             if (providerSearch.isNotEmpty()) {
@@ -186,7 +209,7 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
                     ) {
                         if (filteredProviders.isEmpty()) {
                             Text(
-                                "No providers match \"$providerSearch\".",
+                                "No providers match \"$providerSearch\" under ${cardFilter.label}.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(vertical = 8.dp)
@@ -195,10 +218,15 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
                         filteredProviders.forEach { p ->
                             val isSelected = selectedPlatform == p
                             val portalUrl = p.keyPortalUrl
-                            val tierHint = when {
-                                p.keylessSupported -> "Works keyless · optional key"
-                                p == Platform.CUSTOM -> "Self-hosted / custom endpoint"
-                                else -> "Free tier API key"
+                            val badgeLabel = when {
+                                p.keylessSupported -> "Keyless · No Card"
+                                p.cardRequired -> "Card Required"
+                                else -> "No Card"
+                            }
+                            val (badgeTextCol, badgeBgCol) = when {
+                                p.keylessSupported -> MaterialTheme.colorScheme.onPrimaryContainer to MaterialTheme.colorScheme.primaryContainer
+                                p.cardRequired -> MaterialTheme.colorScheme.onErrorContainer to MaterialTheme.colorScheme.errorContainer
+                                else -> MaterialTheme.colorScheme.onSecondaryContainer to MaterialTheme.colorScheme.secondaryContainer
                             }
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
@@ -222,17 +250,22 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Text(
                                             text = if (isSelected) "✓ ${p.displayName}" else p.displayName,
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
                                         )
-                                        Text(
-                                            text = tierHint,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            StatusPill(badgeLabel, badgeTextCol, badgeBgCol)
+                                            Text(
+                                                text = p.tierNote,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                         if (portalUrl != null) {
                                             Text(
                                                 text = portalUrl,
@@ -313,12 +346,14 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
                     customBaseUrl = ""
                     customModelId = ""
                     providerSearch = ""
+                    cardFilter = CardFilter.ALL
                     showAddKey = false
                 }) { Text("Save") }
             },
             dismissButton = {
                 TextButton(onClick = {
                     providerSearch = ""
+                    cardFilter = CardFilter.ALL
                     showAddKey = false
                 }) { Text("Cancel") }
             }

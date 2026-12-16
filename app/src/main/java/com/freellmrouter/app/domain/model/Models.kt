@@ -5,42 +5,108 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
+enum class CardFilter(val label: String) {
+    ALL("All"),
+    NO_CARD("No Card"),
+    CARD_REQUIRED("Card Required")
+}
+
 @Serializable
 enum class Platform(
     val id: String,
     val displayName: String,
     val defaultBaseUrl: String,
     val keylessSupported: Boolean,
-    val keyPortalUrl: String? = null
+    val keyPortalUrl: String? = null,
+    val cardRequired: Boolean = false,
+    val tierNote: String = "Free tier"
 ) {
-    KILO("kilo", "Kilo Gateway", "https://api.kilo.ai/api/gateway/v1", true, "https://app.kilo.ai"),
-    OVH("ovh", "OVH AI Endpoints", "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", true, "https://endpoints.ai.cloud.ovh.net/catalog"),
-    AIHORDE("aihorde", "AI Horde", "https://oai.aihorde.net/v1", true, "https://aihorde.net"),
-    GOOGLE("google", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta", false, "https://aistudio.google.com/apikey"),
-    GROQ("groq", "Groq", "https://api.groq.com/openai/v1", false, "https://console.groq.com/keys"),
-    CEREBRAS("cerebras", "Cerebras", "https://api.cerebras.ai/v1", false, "https://cloud.cerebras.ai"),
-    OPENROUTER("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", false, "https://openrouter.ai/keys"),
-    MISTRAL("mistral", "Mistral", "https://api.mistral.ai/v1", false, "https://console.mistral.ai/api-keys"),
-    NVIDIA("nvidia", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", false, "https://build.nvidia.com"),
-    CLOUDFLARE("cloudflare", "Cloudflare Workers AI", "https://api.cloudflare.com/client/v4", false, "https://dash.cloudflare.com"),
-    COHERE("cohere", "Cohere", "https://api.cohere.com/compatibility/v1", false, "https://dashboard.cohere.com/api-keys"),
-    HUGGINGFACE("huggingface", "HuggingFace Router", "https://router.huggingface.co/v1", false, "https://huggingface.co/settings/tokens"),
-    OLLAMA("ollama", "Ollama Cloud", "https://ollama.com/v1", false, "https://ollama.com/settings/keys"),
-    POLLINATIONS("pollinations", "Pollinations", "https://gen.pollinations.ai/v1", false, "https://enter.pollinations.ai"),
-    ZHIPU("zhipu", "Zhipu / Z.ai", "https://open.bigmodel.cn/api/paas/v4", false, "https://z.ai"),
-    LLM7("llm7", "LLM7.io", "https://api.llm7.io/v1", false, "https://token.llm7.io"),
-    CUSTOM("custom", "Custom OpenAI-Compatible", "", false, null);
+    // Keyless (no card, no account required)
+    KILO("kilo", "Kilo Gateway", "https://api.kilo.ai/api/gateway/v1", true, "https://app.kilo.ai", false, "Keyless · optional personal key"),
+    OVH("ovh", "OVH AI Endpoints", "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", true, "https://endpoints.ai.cloud.ovh.net/catalog", false, "Keyless 2 req/min · card for project key"),
+    AIHORDE("aihorde", "AI Horde", "https://oai.aihorde.net/v1", true, "https://aihorde.net/register", false, "Keyless volunteer queue · optional key"),
+
+    // Major & community free-tier providers (No Card Required)
+    GOOGLE("google", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta", false, "https://aistudio.google.com/apikey", false, "Free Flash/Pro tier · no card"),
+    GROQ("groq", "Groq", "https://api.groq.com/openai/v1", false, "https://console.groq.com/keys", false, "Fast LPU free tier · no card"),
+    CEREBRAS("cerebras", "Cerebras", "https://api.cerebras.ai/v1", false, "https://cloud.cerebras.ai", false, "Ultra-fast free tier · no card"),
+    OPENROUTER("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", false, "https://openrouter.ai/keys", false, ":free models & embeddings · no card"),
+    MISTRAL("mistral", "Mistral", "https://api.mistral.ai/v1", false, "https://console.mistral.ai/api-keys/", false, "Free Experiment tier · phone verify"),
+    NVIDIA("nvidia", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", false, "https://build.nvidia.com/settings/api-keys", false, "Free dev credits · no card"),
+    CLOUDFLARE("cloudflare", "Cloudflare Workers AI", "https://api.cloudflare.com/client/v4", false, "https://dash.cloudflare.com", false, "10K neurons/day · no card"),
+    COHERE("cohere", "Cohere", "https://api.cohere.com/compatibility/v1", false, "https://dashboard.cohere.com/api-keys", false, "Trial key (1K calls/mo) · no card"),
+    HUGGINGFACE("huggingface", "HuggingFace Router", "https://router.huggingface.co/v1", false, "https://huggingface.co/settings/tokens", false, "$0.10/mo router credit · no card"),
+    OLLAMA("ollama", "Ollama Cloud", "https://ollama.com/v1", false, "https://ollama.com/settings/keys", false, "Free cloud models · no card"),
+    POLLINATIONS("pollinations", "Pollinations", "https://gen.pollinations.ai/v1", false, "https://enter.pollinations.ai", false, "Free text & image pollen · no card"),
+    ZHIPU("zhipu", "Zhipu / Z.ai", "https://open.bigmodel.cn/api/paas/v4", false, "https://z.ai/manage-apikey/apikey-list", false, "Free flash tier (CN + z.ai) · no card"),
+    LLM7("llm7", "LLM7.io", "https://api.llm7.io/v1", false, "https://token.llm7.io", false, "100 req/hr free tier · no card"),
+    SILICONFLOW("siliconflow", "SiliconFlow", "https://api.siliconflow.com/v1", false, "https://cloud.siliconflow.com/account/ak", false, "Free Qwen/DeepSeek models · no card"),
+    SEALION("sealion", "SEA-LION (AI Singapore)", "https://api.sea-lion.ai/v1", false, "https://sea-lion.ai", false, "10 RPM recurring · Google sign-in"),
+    REQUESTY("requesty", "Requesty", "https://router.requesty.ai/v1", false, "https://www.requesty.ai", false, "200 req/day free tier · no card"),
+    ROUTEWAY("routeway", "Routeway", "https://api.routeway.ai/v1", false, "https://routeway.ai", false, "Daily free pool · no card"),
+    AIRFORCE("airforce", "Api.Airforce", "https://api.airforce/v1", false, "https://api.airforce", false, "Daily free requests · no card"),
+    ORCAROUTER("orcarouter", "OrcaRouter", "https://api.orcarouter.ai/v1", false, "https://www.orcarouter.ai", false, "Recurring $0 free aliases · no card"),
+    UNOROUTER("unorouter", "UnoRouter", "https://api.unorouter.com/v1", false, "https://unorouter.com", false, ":free routes · no card"),
+    XKIRO("xkiro", "xKiro", "https://api.xkiro.com/v1", false, "https://xkiro.com", false, "5M tokens/day free tier · no card"),
+    AION("aion", "Aion Labs", "https://api.aionlabs.ai/v1", false, "https://www.aionlabs.ai", false, "Free tier API key · no card"),
+    NAVY("navy", "NavyAI", "https://api.navy/v1", false, "https://api.navy", false, "150K tokens/day · no card"),
+    ANYAPI("anyapi", "AnyAPI", "https://api.anyapi.ai/v1", false, "https://anyapi.ai", false, "Free basic models · no card"),
+    BAZAARLINK("bazaarlink", "BazaarLink", "https://bazaarlink.ai/api/v1", false, "https://bazaarlink.ai", false, "auto:free route · no card"),
+    LONGCAT("longcat", "LongCat (Meituan)", "https://api.longcat.chat/openai/v1", false, "https://longcat.chat/platform", false, "Daily free quota · email signup"),
+    CHEAPLLM("cheapllm", "cheapllm.shop", "https://cheapllm.shop/v1", false, "https://cheapllm.shop/signup", false, "Free hourly quota · no card"),
+    LLMKIWI("llmkiwi", "LLM.kiwi", "https://api.llm.kiwi/v1", false, "https://llm.kiwi/dashboard", false, "20 RPM auto router · no card"),
+    TOKENREPLY("tokenreply", "TokenReply", "https://api.tokenreply.com/v1", false, "https://www.tokenreply.com/console/token", false, "Free relay (Discord opt.) · no card"),
+    POWERTOKENS("powertokens", "PowerTokens", "https://api.powertokens.ai/v1", false, "https://www.powertokens.ai", false, "0-credit glm-4.7-flash · no card"),
+    ELECTRONHUB("electronhub", "ElectronHub", "https://api.electronhub.ai/v1", false, "https://app.electronhub.ai", false, "Shared weekly free credits · no card"),
+    EXPERIENTIAL("experiential", "Experiential Labs", "https://api.experientiallabs.ai/v1", false, "https://platform.experientiallabs.ai", false, "Shared monthly credits · no card"),
+    ROUTER9("router9", "Router9", "https://api.router9.com/v1", false, "https://www.router9.com", false, "Monthly free credits · no card"),
+    SEPTOR("septor", "Septor Labs", "https://api.septorlabs.com/v1", false, "https://septorlabs.com/dashboard", false, "Daily free-model quota · no card"),
+    CLOD("clod", "CLoD", "https://api.clod.io/v1", false, "https://app.clod.io", false, "Daily free requests · no card"),
+    VOIDAI("voidai", "VoidAI", "https://api.voidai.app/v1", false, "https://voidai.app/dashboard/settings", false, "Daily credits · Discord verify"),
+    ITERACOMPUTE("iteracompute", "IteraCompute", "https://api.iteracompute.com/v1", false, "https://iteracompute.com/free/", false, "30M free tokens/mo · no card"),
+    AGNES("agnes", "Agnes AI", "https://apihub.agnes-ai.com/v1", false, "https://platform.agnes-ai.com", false, "Promo $0/token key · no card"),
+    NOVITA("novita", "Novita AI", "https://api.novita.ai/v3/openai", false, "https://novita.ai/", false, "Trial credits & free auto · no card"),
+    FREEINFERENCE("freeinference", "FreeInference", "https://freeinference.org/v1", false, "https://freeinference.org", false, "Research free tier · no card"),
+    FREEMODEL("freemodel", "FreeModel", "https://freemodel.in/v1", false, "https://freemodel.in/dashboard", false, "Monthly quota · Telegram verify"),
+    MODELSCOPE("modelscope", "ModelScope", "https://api-inference.modelscope.cn/v1", false, "https://modelscope.cn/my/myaccesstoken", false, "Free daily quota · Aliyun CN auth"),
+    MEGANOVA("meganova", "MegaNova", "https://api.meganova.ai/v1", false, "https://console.meganova.ai", false, "Free chat tier · disable overages"),
+    ZRO("zro", "Zro (MoonMath.ai)", "https://zro.moonmath.ai/v1", false, "https://zro.moonmath.ai/docs/api", false, "Daily free quota · no card"),
+
+    // Card / Payment Method / Billing Verification Required
+    SAIL("sail", "Sail Research", "https://api.sailresearch.com/v1", false, "https://app.sailresearch.com", true, "$5/mo recurring · card required"),
+    SAMBANOVA("sambanova", "SambaNova Cloud", "https://api.sambanova.ai/v1", false, "https://cloud.sambanova.ai/", true, "Starter trial · card required after"),
+    SCALEWAY("scaleway", "Scaleway Generative APIs", "https://api.scaleway.ai/v1", false, "https://console.scaleway.com/", true, "1M free tokens · card KYC required"),
+    FIREWORKS("fireworks", "Fireworks AI", "https://api.fireworks.ai/inference/v1", false, "https://app.fireworks.ai/", true, "$1 starter · card for ongoing"),
+    NEBIUS("nebius", "Nebius Token Factory", "https://api.tokenfactory.nebius.com/v1", false, "https://tokenfactory.nebius.com/", true, "Trial credits · card verify"),
+    ALIBABA("alibaba", "Alibaba Model Studio (Intl)", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", false, "https://modelstudio.console.alibabacloud.com/", true, "90-day trial quota · card verify"),
+    DEEPINFRA("deepinfra", "DeepInfra", "https://api.deepinfra.com/v1/openai", false, "https://deepinfra.com/dash/api_keys", true, "Pay-as-you-go · card required"),
+    TOGETHER("together", "Together AI", "https://api.together.xyz/v1", false, "https://api.together.ai/", true, "Prepaid credit ($5-$15) · card"),
+    HYPERBOLIC("hyperbolic", "Hyperbolic", "https://api.hyperbolic.xyz/v1", false, "https://app.hyperbolic.ai/settings/api-keys", true, "Card required for Pro/full tier"),
+    DEEPSEEK("deepseek", "DeepSeek", "https://api.deepseek.com/v1", false, "https://platform.deepseek.com/api_keys", true, "Prepaid balance · card required"),
+    REKA("reka", "Reka", "https://api.reka.ai/v1", false, "https://platform.reka.ai", true, "Prepaid credits · card required"),
+    OPENCODE("opencode", "OpenCode Zen", "https://opencode.ai/zen/v1", false, "https://opencode.ai/auth", true, "Card/deposit for API billing"),
+    CHUTES("chutes", "Chutes AI", "https://llm.chutes.ai/v1", false, "https://chutes.ai", true, "Paid balance / subscription"),
+
+    // User-supplied OpenAI-compatible / local Ollama endpoint
+    CUSTOM("custom", "Custom OpenAI-Compatible", "", false, null, false, "Local Ollama or custom /v1 URL");
 
     companion object {
         fun fromId(id: String): Platform? =
             entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) }
 
-        fun filterDirectory(query: String): List<Platform> {
+        fun filterDirectory(query: String, cardFilter: CardFilter = CardFilter.ALL): List<Platform> {
             val q = query.trim().lowercase()
-            if (q.isEmpty()) return entries
             return entries.filter { p ->
+                val matchesCard = when (cardFilter) {
+                    CardFilter.ALL -> true
+                    CardFilter.NO_CARD -> !p.cardRequired
+                    CardFilter.CARD_REQUIRED -> p.cardRequired
+                }
+                if (!matchesCard) return@filter false
+                if (q.isEmpty()) return@filter true
                 p.displayName.lowercase().contains(q) ||
                     p.id.lowercase().contains(q) ||
+                    p.tierNote.lowercase().contains(q) ||
                     (p.keyPortalUrl?.lowercase()?.contains(q) == true) ||
                     (p.keylessSupported && "keyless".contains(q))
             }

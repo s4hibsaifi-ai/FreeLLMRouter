@@ -67,6 +67,12 @@ class ProviderRegistry(
         extraHeaders = mapOf("HTTP-Referer" to "http://localhost:3001", "X-Title" to "FreeLLMRouter")
     )
 
+    private val xkiroConfig = OpenAICompatConfig(
+        platform = Platform.XKIRO,
+        baseUrl = Platform.XKIRO.defaultBaseUrl,
+        validateUrl = "https://api.xkiro.com/v1/usage"
+    )
+
     private val adapters: Map<Platform, ProviderAdapter> = mapOf(
         Platform.KILO to OpenAICompatAdapter(
             client,
@@ -77,25 +83,9 @@ class ProviderRegistry(
                 keyless = true
             )
         ),
-        Platform.OVH to OpenAICompatAdapter(
-            client,
-            OpenAICompatConfig(platform = Platform.OVH, baseUrl = Platform.OVH.defaultBaseUrl, keyless = true)
-        ),
         Platform.AIHORDE to AIHordeAdapter(client),
         Platform.GOOGLE to GoogleGeminiAdapter(client),
-        Platform.GROQ to OpenAICompatAdapter(
-            client,
-            OpenAICompatConfig(platform = Platform.GROQ, baseUrl = Platform.GROQ.defaultBaseUrl)
-        ),
-        Platform.CEREBRAS to OpenAICompatAdapter(
-            client,
-            OpenAICompatConfig(platform = Platform.CEREBRAS, baseUrl = Platform.CEREBRAS.defaultBaseUrl)
-        ),
         Platform.OPENROUTER to OpenAICompatAdapter(client, openRouterConfig),
-        Platform.MISTRAL to OpenAICompatAdapter(
-            client,
-            OpenAICompatConfig(platform = Platform.MISTRAL, baseUrl = Platform.MISTRAL.defaultBaseUrl)
-        ),
         Platform.NVIDIA to OpenAICompatAdapter(
             client,
             OpenAICompatConfig(
@@ -106,14 +96,6 @@ class ProviderRegistry(
             )
         ),
         Platform.CLOUDFLARE to CloudflareAdapter(client, dailyNeuronCap = cloudflareDailyCap),
-        Platform.COHERE to OpenAICompatAdapter(
-            client,
-            OpenAICompatConfig(platform = Platform.COHERE, baseUrl = Platform.COHERE.defaultBaseUrl)
-        ),
-        Platform.HUGGINGFACE to OpenAICompatAdapter(
-            client,
-            OpenAICompatConfig(platform = Platform.HUGGINGFACE, baseUrl = Platform.HUGGINGFACE.defaultBaseUrl)
-        ),
         Platform.OLLAMA to OpenAICompatAdapter(
             client,
             OpenAICompatConfig(
@@ -124,9 +106,26 @@ class ProviderRegistry(
         ),
         Platform.POLLINATIONS to PollinationsAdapter(client),
         Platform.ZHIPU to ZhipuAdapter(client),
-        Platform.LLM7 to OpenAICompatAdapter(
+        Platform.ROUTEWAY to OpenAICompatAdapter(
             client,
-            OpenAICompatConfig(platform = Platform.LLM7, baseUrl = Platform.LLM7.defaultBaseUrl)
+            OpenAICompatConfig(
+                platform = Platform.ROUTEWAY,
+                baseUrl = Platform.ROUTEWAY.defaultBaseUrl,
+                extraHeaders = mapOf("User-Agent" to "Mozilla/5.0 FreeLLMRouter/1.0")
+            )
+        ),
+        Platform.NAVY to OpenAICompatAdapter(
+            client,
+            OpenAICompatConfig(
+                platform = Platform.NAVY,
+                baseUrl = Platform.NAVY.defaultBaseUrl,
+                extraHeaders = mapOf("User-Agent" to "FreeLLMRouter/1.0")
+            )
+        ),
+        Platform.XKIRO to OpenAICompatAdapter(client, xkiroConfig),
+        Platform.CHEAPLLM to OpenAICompatAdapter(
+            client,
+            OpenAICompatConfig(platform = Platform.CHEAPLLM, baseUrl = Platform.CHEAPLLM.defaultBaseUrl, defaultTimeoutMs = 180_000L)
         ),
         Platform.CUSTOM to OpenAICompatAdapter(
             client,
@@ -134,11 +133,26 @@ class ProviderRegistry(
         )
     )
 
-    fun adapterFor(platform: Platform): ProviderAdapter =
-        adapters[platform] ?: error("No adapter registered for $platform")
+    private val defaultCompatAdapters = java.util.concurrent.ConcurrentHashMap<Platform, ProviderAdapter>()
 
-    fun validateUrlFor(platform: Platform): String? =
-        if (platform == Platform.OPENROUTER) openRouterConfig.validateUrl else null
+    fun adapterFor(platform: Platform): ProviderAdapter =
+        adapters[platform] ?: defaultCompatAdapters.computeIfAbsent(platform) { p ->
+            OpenAICompatAdapter(
+                client,
+                OpenAICompatConfig(
+                    platform = p,
+                    baseUrl = p.defaultBaseUrl,
+                    keyless = p.keylessSupported,
+                    defaultTimeoutMs = 60_000L
+                )
+            )
+        }
+
+    fun validateUrlFor(platform: Platform): String? = when (platform) {
+        Platform.OPENROUTER -> openRouterConfig.validateUrl
+        Platform.XKIRO -> xkiroConfig.validateUrl
+        else -> null
+    }
 }
 
 internal fun kotlinx.serialization.json.JsonElement?.asNullableString(): String? {
