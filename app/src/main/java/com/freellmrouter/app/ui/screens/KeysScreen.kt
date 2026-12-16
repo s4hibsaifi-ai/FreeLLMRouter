@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -144,6 +146,7 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
     if (showAddKey) {
         val uriHandler = LocalUriHandler.current
         val filteredProviders = remember(providerSearch, cardFilter) { Platform.filterDirectory(providerSearch, cardFilter) }
+        val keyCounts = remember(ui.keys) { ui.keys.groupingBy { it.platform }.eachCount() }
         val noCardCount = remember { Platform.entries.count { !it.cardRequired } }
         val cardRequiredCount = remember { Platform.entries.count { it.cardRequired } }
         fun openKeyPortal(url: String) {
@@ -217,6 +220,7 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
                         }
                         filteredProviders.forEach { p ->
                             val isSelected = selectedPlatform == p
+                            val addedCount = keyCounts[p] ?: 0
                             val portalUrl = p.keyPortalUrl
                             val badgeLabel = when {
                                 p.keylessSupported -> "Keyless · No Card"
@@ -231,12 +235,12 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primaryContainer
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                                 } else {
                                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                                 },
                                 border = BorderStroke(
-                                    1.dp,
+                                    if (isSelected) 1.5.dp else 1.dp,
                                     if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                                 ),
                                 modifier = Modifier
@@ -251,11 +255,32 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Text(
-                                            text = if (isSelected) "✓ ${p.displayName}" else p.displayName,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            if (addedCount > 0) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = "Already added",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = p.displayName,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (addedCount > 0) {
+                                                StatusPill(
+                                                    label = if (addedCount == 1) "Added" else "$addedCount keys",
+                                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    containerColor = MaterialTheme.colorScheme.primaryContainer
+                                                )
+                                            }
+                                        }
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                             StatusPill(badgeLabel, badgeTextCol, badgeBgCol)
                                             Text(
