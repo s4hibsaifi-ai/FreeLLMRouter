@@ -10,25 +10,26 @@ enum class Platform(
     val id: String,
     val displayName: String,
     val defaultBaseUrl: String,
-    val keylessSupported: Boolean
+    val keylessSupported: Boolean,
+    val keyPortalUrl: String? = null
 ) {
-    KILO("kilo", "Kilo Gateway", "https://api.kilo.ai/api/gateway/v1", true),
-    OVH("ovh", "OVH AI Endpoints", "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", true),
-    AIHORDE("aihorde", "AI Horde", "https://oai.aihorde.net/v1", true),
-    GOOGLE("google", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta", false),
-    GROQ("groq", "Groq", "https://api.groq.com/openai/v1", false),
-    CEREBRAS("cerebras", "Cerebras", "https://api.cerebras.ai/v1", false),
-    OPENROUTER("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", false),
-    MISTRAL("mistral", "Mistral", "https://api.mistral.ai/v1", false),
-    NVIDIA("nvidia", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", false),
-    CLOUDFLARE("cloudflare", "Cloudflare Workers AI", "https://api.cloudflare.com/client/v4", false),
-    COHERE("cohere", "Cohere", "https://api.cohere.com/compatibility/v1", false),
-    HUGGINGFACE("huggingface", "HuggingFace Router", "https://router.huggingface.co/v1", false),
-    OLLAMA("ollama", "Ollama Cloud", "https://ollama.com/v1", false),
-    POLLINATIONS("pollinations", "Pollinations", "https://gen.pollinations.ai/v1", false),
-    ZHIPU("zhipu", "Zhipu / Z.ai", "https://open.bigmodel.cn/api/paas/v4", false),
-    LLM7("llm7", "LLM7.io", "https://api.llm7.io/v1", false),
-    CUSTOM("custom", "Custom OpenAI-Compatible", "", false);
+    KILO("kilo", "Kilo Gateway", "https://api.kilo.ai/api/gateway/v1", true, "https://app.kilo.ai"),
+    OVH("ovh", "OVH AI Endpoints", "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", true, "https://endpoints.ai.cloud.ovh.net/catalog"),
+    AIHORDE("aihorde", "AI Horde", "https://oai.aihorde.net/v1", true, "https://aihorde.net"),
+    GOOGLE("google", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta", false, "https://aistudio.google.com/apikey"),
+    GROQ("groq", "Groq", "https://api.groq.com/openai/v1", false, "https://console.groq.com/keys"),
+    CEREBRAS("cerebras", "Cerebras", "https://api.cerebras.ai/v1", false, "https://cloud.cerebras.ai"),
+    OPENROUTER("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", false, "https://openrouter.ai/keys"),
+    MISTRAL("mistral", "Mistral", "https://api.mistral.ai/v1", false, "https://console.mistral.ai/api-keys"),
+    NVIDIA("nvidia", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", false, "https://build.nvidia.com"),
+    CLOUDFLARE("cloudflare", "Cloudflare Workers AI", "https://api.cloudflare.com/client/v4", false, "https://dash.cloudflare.com"),
+    COHERE("cohere", "Cohere", "https://api.cohere.com/compatibility/v1", false, "https://dashboard.cohere.com/api-keys"),
+    HUGGINGFACE("huggingface", "HuggingFace Router", "https://router.huggingface.co/v1", false, "https://huggingface.co/settings/tokens"),
+    OLLAMA("ollama", "Ollama Cloud", "https://ollama.com/v1", false, "https://ollama.com/settings/keys"),
+    POLLINATIONS("pollinations", "Pollinations", "https://gen.pollinations.ai/v1", false, "https://enter.pollinations.ai"),
+    ZHIPU("zhipu", "Zhipu / Z.ai", "https://open.bigmodel.cn/api/paas/v4", false, "https://z.ai"),
+    LLM7("llm7", "LLM7.io", "https://api.llm7.io/v1", false, "https://token.llm7.io"),
+    CUSTOM("custom", "Custom OpenAI-Compatible", "", false, null);
 
     companion object {
         fun fromId(id: String): Platform? =

@@ -2,6 +2,7 @@ package com.freellmrouter.app
 
 import com.freellmrouter.app.data.db.RouterRepository
 import com.freellmrouter.app.data.db.StoredChatMessage
+import com.freellmrouter.app.domain.model.Platform
 import com.freellmrouter.app.ui.components.ClientPairingHelper
 import com.freellmrouter.app.ui.components.PortValidator
 import com.freellmrouter.app.ui.components.QrEncoder
@@ -71,5 +72,16 @@ class AppViewModelAndQrTest {
         assertEquals(null, PortValidator.parseValidPort("70000"))
         assertEquals(3001, PortValidator.parseValidPort("3001"))
         assertEquals(8080, PortValidator.parseValidPort("8080"))
+    }
+
+    @Test
+    fun platformDirectory_exposesValidHttpsKeyPortalLinksForEveryHostedProvider() {
+        val hosted = Platform.entries.filter { it != Platform.CUSTOM }
+        assertEquals(16, hosted.size)
+        hosted.forEach { platform ->
+            val url = platform.keyPortalUrl
+            assertTrue("${platform.id} missing https keyPortalUrl", url != null && url.startsWith("https://") && url.length > 10)
+        }
+        assertEquals(null, Platform.CUSTOM.keyPortalUrl)
     }
 }

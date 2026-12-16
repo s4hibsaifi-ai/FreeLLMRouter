@@ -1,5 +1,7 @@
 package com.freellmrouter.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -7,17 +9,20 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -29,7 +34,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.freellmrouter.app.domain.model.KeyStatus
 import com.freellmrouter.app.domain.model.Platform
@@ -111,49 +119,140 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
     }
 
     if (showAddKey) {
+        val uriHandler = LocalUriHandler.current
+        fun openKeyPortal(url: String) {
+            runCatching { uriHandler.openUri(url) }
+                .onFailure { copyPlainText(context, "Key Portal URL", url) }
+        }
         AlertDialog(
             onDismissRequest = { showAddKey = false },
             title = { Text("Add Provider Key") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Free key providers (tap a provider to select, tap its link to fetch a key):",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Platform.entries.forEach { p ->
-                            FilterChip(
-                                selected = selectedPlatform == p,
-                                onClick = { selectedPlatform = p },
-                                label = { Text(p.id) }
-                            )
+                            val isSelected = selectedPlatform == p
+                            val portalUrl = p.keyPortalUrl
+                            val tierHint = when {
+                                p.keylessSupported -> "Works keyless · optional key"
+                                p == Platform.CUSTOM -> "Self-hosted / custom endpoint"
+                                else -> "Free tier API key"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { selectedPlatform = p }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = if (isSelected) "✓ ${p.displayName}" else p.displayName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = tierHint,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (portalUrl != null) {
+                                            Text(
+                                                text = portalUrl,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                textDecoration = TextDecoration.Underline,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.clickable {
+                                                    selectedPlatform = p
+                                                    openKeyPortal(portalUrl)
+                                                }
+                                            )
+                                        }
+                                    }
+                                    if (portalUrl != null) {
+                                        TextButton(onClick = {
+                                            selectedPlatform = p
+                                            openKeyPortal(portalUrl)
+                                        }) { Text("Get Key ↗") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    selectedPlatform.keyPortalUrl?.let { activeUrl ->
+                        OutlinedButton(
+                            onClick = { openKeyPortal(activeUrl) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Open ${selectedPlatform.displayName} Key Page ↗")
                         }
                     }
                     if (selectedPlatform == Platform.CLOUDFLARE) {
                         Text("Format: account_id:api_token", style = MaterialTheme.typography.labelSmall)
                     } else if (selectedPlatform == Platform.CUSTOM) {
                         Text("Leave API Key blank for keyless local servers (e.g. Ollama).", style = MaterialTheme.typography.labelSmall)
+                    } else if (selectedPlatform.keylessSupported) {
+                        Text("Already works without a key; add one only for higher personal limits.", style = MaterialTheme.typography.labelSmall)
                     }
                     OutlinedTextField(
                         value = keyLabel,
                         onValueChange = { keyLabel = it },
                         label = { Text("Label (optional)") },
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = rawKey,
                         onValueChange = { rawKey = it },
                         label = { Text("API Key") },
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     if (selectedPlatform == Platform.CUSTOM) {
                         OutlinedTextField(
                             value = customBaseUrl,
                             onValueChange = { customBaseUrl = it },
                             label = { Text("Base URL (e.g. http://192.168.1.5:11434/v1)") },
-                            singleLine = true
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = customModelId,
                             onValueChange = { customModelId = it },
                             label = { Text("Model ID (optional)") },
-                            singleLine = true
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
