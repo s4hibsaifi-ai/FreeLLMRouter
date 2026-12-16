@@ -10,6 +10,7 @@ import com.freellmrouter.app.data.provider.OpenAICompatConfig
 import com.freellmrouter.app.data.provider.PollinationsAdapter
 import com.freellmrouter.app.data.provider.ProviderCallContext
 import com.freellmrouter.app.data.provider.ProviderHttpException
+import com.freellmrouter.app.data.provider.ProviderRegistry
 import com.freellmrouter.app.data.provider.ZhipuAdapter
 import com.freellmrouter.app.domain.model.ChatMessage
 import com.freellmrouter.app.domain.model.Platform
@@ -378,6 +379,18 @@ class ProviderAdaptersTest {
         server.takeRequest()
         server.takeRequest()
 
+        // JsonNull b64_json must not block URL download
+        server.enqueue(MockResponse().setBody("""{"data":[{"url":"${server.url("/img2.png")}","b64_json":null}]}"""))
+        server.enqueue(MockResponse().setBody(okio.Buffer().write(fakePng)))
+        val imgNull = media.generateImage(
+            ProviderCallContext(Platform.POLLINATIONS, "pk", "flux", "pollinations/flux", baseUrlOverride = server.url("/p/v1").toString()),
+            prompt = "moon",
+            responseFormat = "b64_json"
+        )
+        assertEquals(Base64.getEncoder().encodeToString(fakePng), imgNull.items.single().b64Json)
+        server.takeRequest()
+        server.takeRequest()
+
         // Speech & Transcribe
         server.enqueue(MockResponse().setBody(okio.Buffer().write(byteArrayOf(1, 2, 3))))
         val tts = media.speech(
@@ -395,5 +408,79 @@ class ProviderAdaptersTest {
             mimeType = "audio/wav"
         )
         assertEquals("hello transcript", stt.text)
+    }
+
+    @Test
+    fun googleGemini_canonicalizesReorderedJsonKeysAndEmitsUsageWithFinalTextChunk() = runTest {
+        val gemini = GoogleGeminiAdapter(client)
+        server.enqueue(
+            MockResponse().setBody(
+                """{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"calc","args":{"a":1,"b":2}},"thoughtSignature":"sig_sorted_1"}]}}]}"""
+            )
+        )
+        val ctx = ProviderCallContext(Platform.GOOGLE, "AIzaTest", "gemini-2.5-flash", "gemini-2.5-flash", baseUrlOverride = server.url("/v1beta").toString())
+        gemini.chat(ctx, UnifiedChatRequest(messages = listOf(ChatMessage("user", "calc"))))
+        server.takeRequest()
+
+        // Turn 2 sends reordered JSON keys {"b":2,"a":1} and rewritten tool ID
+        server.enqueue(MockResponse().setBody("""{"candidates":[{"content":{"role":"model","parts":[{"text":"3"}]}}]}"""))
+        gemini.chat(
+            ctx,
+            UnifiedChatRequest(
+                messages = listOf(
+                    ChatMessage("user", "calc"),
+                    ChatMessage("assistant", null, toolCalls = listOf(ToolCall("new_id", function = ToolCallFunction("calc", """{"b":2,"a":1}""")))),
+                    ChatMessage("tool", """{"sum":3}""", toolCallId = "new_id", name = "calc")
+                )
+            )
+        )
+        assertTrue(server.takeRequest().body.readUtf8().contains("sig_sorted_1"))
+
+        // Streaming chunk carrying BOTH text, finishReason=STOP, and usageMetadata
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Done\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":4,\"totalTokenCount\":14}}\n\n"
+            )
+        )
+        val events = gemini.chatStream(ctx, UnifiedChatRequest(messages = listOf(ChatMessage("user", "hi")), stream = true)).toList()
+        val delta = events.filterIsInstance<UnifiedStreamEvent.Delta>().single()
+        assertEquals("Done", delta.contentDelta)
+        assertEquals("stop", delta.finishReason)
+        val usage = events.filterIsInstance<UnifiedStreamEvent.Usage>().single().usage
+        assertEquals(14, usage.totalTokens)
+    }
+
+    @Test
+    fun openRouterAndZhipu_validateAgainstKeyEndpointAndFallbackChat() = runTest {
+        val registry = ProviderRegistry(client)
+        // OpenRouter adapter validateUrl must hit /api/v1/key (401 -> Invalid), not public /models
+        server.enqueue(MockResponse().setResponseCode(401).setBody("Invalid key"))
+        val orAdapter = registry.adapterFor(Platform.OPENROUTER)
+        // Default validateUrl in ProviderRegistry for OpenRouter should be /api/v1/key when base matches
+        assertTrue(orAdapter is OpenAICompatAdapter)
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"data":{"label":"ok"}}"""))
+        val orExplicit = OpenAICompatAdapter(
+            client,
+            OpenAICompatConfig(Platform.OPENROUTER, server.url("/api/v1").toString(), validateUrl = server.url("/api/v1/key").toString())
+        )
+        assertTrue(orExplicit.validateKey(ProviderCallContext(Platform.OPENROUTER, "bad", "", "")) is KeyValidationStatus.Invalid)
+        assertEquals("/api/v1/key", server.takeRequest().path)
+        assertTrue(orExplicit.validateKey(ProviderCallContext(Platform.OPENROUTER, "good", "", "")) is KeyValidationStatus.Valid)
+        assertEquals("/api/v1/key", server.takeRequest().path)
+        // Ensure registry OPENROUTER config specifies /api/v1/key
+        assertTrue(registry.validateUrlFor(Platform.OPENROUTER)?.endsWith("/api/v1/key") == true)
+
+        // Zhipu chat & stream fall back to global host on 401 when no explicit baseUrlOverride was stored
+        server.enqueue(MockResponse().setResponseCode(401).setBody("invalid cn key"))
+        server.enqueue(MockResponse().setBody("""{"id":null,"choices":[{"message":{"role":"assistant","content":"Global ok"},"finish_reason":"stop"}]}"""))
+        val zhipu = ZhipuAdapter(client, primaryBaseUrlOverride = server.url("/cn/v4").toString(), fallbackBaseUrlOverride = server.url("/zai/v4").toString())
+        val zRes = zhipu.chat(ProviderCallContext(Platform.ZHIPU, "zai_key", "glm-4.7-flash", "zhipu/glm-4.7-flash"), UnifiedChatRequest(messages = listOf(ChatMessage("user", "hi"))))
+        assertEquals("Global ok", zRes.content)
+        assertTrue(zRes.id.startsWith("chatcmpl-"))
+
+        server.enqueue(MockResponse().setResponseCode(401).setBody("invalid cn key"))
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"content\":\"Stream ok\"}}]}\n\ndata: [DONE]\n\n"))
+        val zStream = zhipu.chatStream(ProviderCallContext(Platform.ZHIPU, "zai_key", "glm-4.7-flash", "zhipu/glm-4.7-flash"), UnifiedChatRequest(messages = listOf(ChatMessage("user", "hi")), stream = true)).toList()
+        assertEquals("Stream ok", zStream.filterIsInstance<UnifiedStreamEvent.Delta>().first().contentDelta)
     }
 }

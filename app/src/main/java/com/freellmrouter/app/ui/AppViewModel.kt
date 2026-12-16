@@ -29,6 +29,7 @@ import com.freellmrouter.app.domain.router.StreamOpenOutcome
 import com.freellmrouter.app.service.FreeLlmAppContainer
 import com.freellmrouter.app.service.GatewayService
 import com.freellmrouter.app.service.ServerState
+import com.freellmrouter.app.ui.components.PortValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,6 +73,9 @@ data class UiState(
     val compressionMode: String = "off",
     val cacheEnabled: Boolean = false,
     val readyModelsOnly: Boolean = false,
+    val localTtsFallback: Boolean = true,
+    val fusionPanelSize: Int = 3,
+    val fusionJudgeBudgetMs: Long = 90_000L,
     val themeMode: String = "system",
     val envPreview: List<ParsedEnvKey> = emptyList(),
     val exportedBackupBlob: String? = null,
@@ -133,6 +137,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     compressionMode = snap.settings["compression_mode"] ?: "off",
                     cacheEnabled = snap.settings["cache_enabled"] == "true",
                     readyModelsOnly = snap.settings["ready_models_only"] == "true",
+                    localTtsFallback = snap.settings["local_tts_fallback"] != "false",
+                    fusionPanelSize = snap.settings["fusion_panel_size"]?.toIntOrNull() ?: 3,
+                    fusionJudgeBudgetMs = snap.settings["fusion_judge_budget_ms"]?.toLongOrNull() ?: 90_000L,
                     themeMode = snap.settings["theme_mode"] ?: "system"
                 )
             }
@@ -160,7 +167,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setPort(portText: String) {
-        val parsed = portText.toIntOrNull()?.coerceIn(1024, 65535) ?: return
+        val parsed = PortValidator.parseValidPort(portText) ?: return
         _ui.update { it.copy(port = parsed) }
         viewModelScope.launch(Dispatchers.IO) { repo.setSetting("server_port", parsed.toString()) }
     }
@@ -285,7 +292,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         platform = Platform.CUSTOM,
                         upstreamModelId = customModelId.trim(),
                         displayName = "${customModelId.trim()} (Custom)",
-                        supportsTools = true
+                        supportsTools = true,
+                        isKeyless = rawApiKey.isBlank()
                     )
                     repo.upsertModels(listOf(m))
                 }
@@ -313,25 +321,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun testKey(key: KeyRecord) {
         viewModelScope.launch(Dispatchers.IO) {
-            val raw = repo.decryptKey(key)
-            val ctx = ProviderCallContext(key.platform, raw, "", "", key.baseUrl, keyId = key.id)
-            val result = components.registry.adapterFor(key.platform).validateKey(ctx)
-            when (result) {
-                is KeyValidationStatus.Valid -> {
-                    repo.updateKeyHealth(key.id, KeyStatus.HEALTHY, null)
-                    showBanner("${key.label}: healthy")
+            try {
+                val raw = repo.decryptKey(key)
+                val ctx = ProviderCallContext(key.platform, raw, "", "", key.baseUrl, keyId = key.id)
+                when (val result = components.registry.adapterFor(key.platform).validateKey(ctx)) {
+                    is KeyValidationStatus.Valid -> {
+                        if (key.platform == Platform.ZHIPU && !result.resolvedBaseUrl.isNullOrBlank() && key.baseUrl.isNullOrBlank()) {
+                            repo.updateKeyBaseUrl(key.id, result.resolvedBaseUrl)
+                        }
+                        repo.updateKeyHealth(key.id, KeyStatus.HEALTHY, null)
+                        showBanner("${key.label}: healthy")
+                    }
+                    is KeyValidationStatus.Invalid -> {
+                        repo.updateKeyHealth(key.id, KeyStatus.INVALID, result.reason)
+                        showBanner("${key.label}: invalid (${result.statusCode})", isError = true)
+                    }
+                    is KeyValidationStatus.RateLimited -> {
+                        repo.updateKeyHealth(key.id, KeyStatus.RATE_LIMITED, result.reason)
+                        showBanner("${key.label}: rate-limited", isError = true)
+                    }
+                    is KeyValidationStatus.Inconclusive -> {
+                        showBanner("${key.label}: inconclusive — ${result.reason}", isError = true)
+                    }
                 }
-                is KeyValidationStatus.Invalid -> {
-                    repo.updateKeyHealth(key.id, KeyStatus.INVALID, result.reason)
-                    showBanner("${key.label}: invalid (${result.statusCode})", isError = true)
-                }
-                is KeyValidationStatus.RateLimited -> {
-                    repo.updateKeyHealth(key.id, KeyStatus.RATE_LIMITED, result.reason)
-                    showBanner("${key.label}: rate-limited", isError = true)
-                }
-                is KeyValidationStatus.Inconclusive -> {
-                    showBanner("${key.label}: inconclusive — ${result.reason}", isError = true)
-                }
+            } catch (e: Exception) {
+                repo.updateKeyHealth(key.id, KeyStatus.INVALID, e.message)
+                showBanner("${key.label}: test failed — ${e.message}", isError = true)
             }
             refreshAll()
         }
@@ -423,14 +438,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         streamJob?.cancel()
-        streamJob = viewModelScope.launch {
+        streamJob = viewModelScope.launch(Dispatchers.IO) {
             val convoId = _ui.value.activeConversationId ?: UUID.randomUUID().toString()
             val modelId = _ui.value.selectedChatModel
-            withContext(Dispatchers.IO) {
-                repo.ensureConversation(convoId, fullPrompt.take(40).ifBlank { "Image chat" }, modelId)
-                repo.appendMessage(StoredChatMessage(conversationId = convoId, role = "user", content = fullPrompt, imageBase64 = imageDataUrl))
-            }
-            val history = withContext(Dispatchers.IO) { repo.listMessages(convoId) }
+            repo.ensureConversation(convoId, fullPrompt.take(40).ifBlank { "Image chat" }, modelId)
+            repo.appendMessage(StoredChatMessage(conversationId = convoId, role = "user", content = fullPrompt, imageBase64 = imageDataUrl))
+            val history = repo.listMessages(convoId)
             _ui.update { it.copy(activeConversationId = convoId, chatMessages = history, isStreaming = true, streamingBuffer = "") }
             runStreamingTurn(convoId, modelId, history)
         }
@@ -439,12 +452,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun editAndResend(message: StoredChatMessage, newText: String) {
         val convoId = _ui.value.activeConversationId ?: return
         streamJob?.cancel()
-        streamJob = viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                repo.deleteMessagesFrom(convoId, message.id)
-                repo.appendMessage(StoredChatMessage(conversationId = convoId, role = "user", content = newText, imageBase64 = message.imageBase64))
-            }
-            val history = withContext(Dispatchers.IO) { repo.listMessages(convoId) }
+        streamJob = viewModelScope.launch(Dispatchers.IO) {
+            repo.deleteMessagesFrom(convoId, message.id)
+            repo.appendMessage(StoredChatMessage(conversationId = convoId, role = "user", content = newText, imageBase64 = message.imageBase64))
+            val history = repo.listMessages(convoId)
             _ui.update { it.copy(chatMessages = history, isStreaming = true, streamingBuffer = "") }
             runStreamingTurn(convoId, _ui.value.selectedChatModel, history)
         }
@@ -455,9 +466,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val msgs = _ui.value.chatMessages
         val lastAssistant = msgs.lastOrNull { it.role == "assistant" } ?: return
         streamJob?.cancel()
-        streamJob = viewModelScope.launch {
-            withContext(Dispatchers.IO) { repo.deleteMessagesFrom(convoId, lastAssistant.id) }
-            val history = withContext(Dispatchers.IO) { repo.listMessages(convoId) }
+        streamJob = viewModelScope.launch(Dispatchers.IO) {
+            repo.deleteMessagesFrom(convoId, lastAssistant.id)
+            val history = repo.listMessages(convoId)
             _ui.update { it.copy(chatMessages = history, isStreaming = true, streamingBuffer = "") }
             runStreamingTurn(convoId, _ui.value.selectedChatModel, history)
         }
@@ -481,9 +492,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         val req = UnifiedChatRequest(model = modelId, messages = reqMsgs, stream = true)
         val start = System.currentTimeMillis()
-        when (val open = withContext(Dispatchers.IO) {
-            components.engine.openChatStream(req, RequestMeta(endpoint = "/playground", sessionId = convoId))
-        }) {
+        when (val open = components.engine.openChatStream(req, RequestMeta(endpoint = "/playground", sessionId = convoId))) {
             is StreamOpenOutcome.Error -> {
                 _ui.update { it.copy(isStreaming = false, streamingBuffer = "") }
                 showBanner(open.message, isError = true)
@@ -504,17 +513,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val elapsed = System.currentTimeMillis() - start
                 val finalText = sb.toString().ifBlank { "(empty response)" }
-                withContext(Dispatchers.IO) {
-                    repo.appendMessage(
-                        StoredChatMessage(
-                            conversationId = convoId,
-                            role = "assistant",
-                            content = finalText,
-                            routedVia = open.session.routedVia,
-                            latencyMs = elapsed
-                        )
+                repo.appendMessage(
+                    StoredChatMessage(
+                        conversationId = convoId,
+                        role = "assistant",
+                        content = finalText,
+                        routedVia = open.session.routedVia,
+                        latencyMs = elapsed
                     )
-                }
+                )
                 _ui.update { it.copy(isStreaming = false, streamingBuffer = "") }
                 refreshAll()
             }
@@ -559,6 +566,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setThemeMode(mode: String) {
         viewModelScope.launch(Dispatchers.IO) {
             repo.setSetting("theme_mode", mode)
+            refreshAll()
+        }
+    }
+
+    fun setLocalTtsFallback(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.setSetting("local_tts_fallback", enabled.toString())
+            refreshAll()
+        }
+    }
+
+    fun setFusionConfig(panelSize: Int, judgeBudgetMs: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.setSetting("fusion_panel_size", panelSize.coerceIn(2, 5).toString())
+            repo.setSetting("fusion_judge_budget_ms", judgeBudgetMs.coerceIn(5_000L, 180_000L).toString())
             refreshAll()
         }
     }

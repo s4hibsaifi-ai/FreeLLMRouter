@@ -2,8 +2,16 @@ package com.freellmrouter.app
 
 import com.freellmrouter.app.data.db.AnalyticsSummary
 import com.freellmrouter.app.data.db.RouterSnapshot
+import com.freellmrouter.app.data.provider.AudioResult
+import com.freellmrouter.app.data.provider.CloudflareAdapter
 import com.freellmrouter.app.data.provider.MediaAdapters
 import com.freellmrouter.app.data.provider.ProviderRegistry
+import com.freellmrouter.app.domain.router.LocalTtsSynthesizer
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.embeddedServer
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.Socket
 import com.freellmrouter.app.domain.model.CatalogModel
 import com.freellmrouter.app.domain.model.ChatMessage
 import com.freellmrouter.app.domain.model.KeyRecord
@@ -23,6 +31,7 @@ import com.freellmrouter.app.domain.router.RequestMeta
 import com.freellmrouter.app.domain.router.RouterDataSource
 import com.freellmrouter.app.domain.router.RouterEngine
 import com.freellmrouter.app.domain.router.StickySessionStore
+import com.freellmrouter.app.domain.router.StreamOpenOutcome
 import com.freellmrouter.app.server.GatewayServer
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -33,11 +42,15 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -100,17 +113,19 @@ class GatewayServerTest {
 
     private fun buildGateway(
         snapshot: RouterSnapshot,
-        judgeBudgetMs: Long = 5_000L
+        judgeBudgetMs: Long = 5_000L,
+        cloudflareCap: Int = 10_000,
+        localTts: LocalTtsSynthesizer? = null
     ): Triple<GatewayServer, RouterEngine, CooldownManager> {
         val ds = FakeRouterDataSource(snapshot)
         val ledger = RateLedger(store = InMemoryLedgerStore())
         val cooldowns = CooldownManager()
         val selector = CandidateSelector(ledger, cooldowns, StickySessionStore())
-        val registry = ProviderRegistry(okHttp)
+        val registry = ProviderRegistry(okHttp, cloudflareDailyCap = cloudflareCap)
         val media = MediaAdapters(okHttp)
         val cache = ResponseCache()
         val fusion = FusionOrchestrator(selector, ledger, cooldowns, registry, ds, judgeBudgetMs = judgeBudgetMs)
-        val engine = RouterEngine(ds, selector, ledger, cooldowns, registry, media, cache, fusion)
+        val engine = RouterEngine(ds, selector, ledger, cooldowns, registry, media, cache, fusion, localTts = localTts)
         return Triple(GatewayServer(engine, ds, selector), engine, cooldowns)
     }
 
@@ -362,5 +377,281 @@ class GatewayServerTest {
         } finally {
             socket.close()
         }
+    }
+
+    @Test
+    fun realCioSocketAbort_midSseStreamDoesNotTriggerCooldown() {
+        val snap = baseSnapshot().copy(
+            models = listOf(CatalogModel("m2", Platform.KILO, "kilo-auto/free", "Kilo", isKeyless = true)),
+            keys = listOf(KeyRecord(10L, Platform.KILO, "Kilo", "", "free", baseUrl = mockUpstream.url("/k/v1").toString(), status = KeyStatus.HEALTHY, isKeylessSentinel = true))
+        )
+        val (server, _, cooldowns) = buildGateway(snap)
+
+        mockUpstream.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"Chunk1\"}}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Chunk2\"}}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Chunk3\"}}]}\n\n")
+                .throttleBody(16, 250, TimeUnit.MILLISECONDS)
+        )
+
+        val freePort = ServerSocket(0).use { it.localPort }
+        val embedded = server.startEmbedded("127.0.0.1", freePort).getOrThrow()
+        try {
+            val payload = """{"model":"auto","stream":true,"messages":[{"role":"user","content":"hi"}]}"""
+            Socket("127.0.0.1", freePort).use { sock ->
+                val out = sock.getOutputStream()
+                val req = "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:$freePort\r\nAuthorization: Bearer freellmapi-test-token\r\nContent-Type: application/json\r\nContent-Length: ${payload.toByteArray().size}\r\n\r\n$payload"
+                out.write(req.toByteArray())
+                out.flush()
+                val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.contains("Chunk1")) break
+                }
+                // Abruptly close TCP socket mid-stream
+            }
+            Thread.sleep(500)
+            assertFalse("Real TCP abort must not cool down provider", cooldowns.isCoolingDown(10L, "m2"))
+        } finally {
+            embedded.stop(100, 500)
+        }
+    }
+
+    @Test
+    fun anthropicAndGeminiStreaming_emitToolCallsAndPreserveMultiTurnIds() = testApplication {
+        val snap = baseSnapshot()
+        val (server, _, _) = buildGateway(snap)
+        application { with(server) { configureGateway() } }
+
+        // 1. Anthropic SSE emits tool_use + input_json_delta + stop_reason tool_use
+        mockUpstream.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_abc\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\"}}]}}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"Lahore\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+                    "data: [DONE]\n\n"
+            )
+        )
+        val antRes = client.post("/v1/messages") {
+            header("x-api-key", "freellmapi-test-token")
+            contentType(ContentType.Application.Json)
+            setBody("""{"model":"claude-sonnet-4-5","max_tokens":100,"stream":true,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"res"},{"type":"text","text":"next"}]}]}""")
+        }
+        val antSse = antRes.bodyAsText()
+        assertTrue(antSse.contains("\"type\":\"tool_use\""))
+        assertTrue(antSse.contains("input_json_delta"))
+        assertTrue(antSse.contains("\"stop_reason\":\"tool_use\""))
+        // Check tool_result ordered before user text in outbound request
+        val outboundAnt = mockUpstream.takeRequest().body.readUtf8()
+        assertTrue(outboundAnt.indexOf("\"role\":\"tool\"") < outboundAnt.indexOf("\"text\":\"next\"") || outboundAnt.indexOf("\"role\":\"tool\"") < outboundAnt.indexOf("next"))
+
+        // 2. Gemini /v1beta multi-turn distinct functionCall IDs + streaming buffered tool calls
+        mockUpstream.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"fn1\",\"arguments\":\"{\\\"k\\\":\"}},{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"fn2\",\"arguments\":\"{\\\"x\\\":1}\"}}]}}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"1}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+                    "data: [DONE]\n\n"
+            )
+        )
+        val gemSse = client.post("/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse") {
+            header("x-goog-api-key", "freellmapi-test-token")
+            contentType(ContentType.Application.Json)
+            setBody("""{"contents":[{"role":"user","parts":[{"text":"run"}]},{"role":"model","parts":[{"functionCall":{"name":"a","args":{}}},{"functionCall":{"name":"b","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"name":"a","response":{"ok":1}}},{"functionResponse":{"name":"b","response":{"ok":2}}}]}]}""")
+        }.bodyAsText()
+        val gemOutbound = json.parseToJsonElement(mockUpstream.takeRequest().body.readUtf8()).jsonObject
+        val msgs = gemOutbound["messages"]!!.jsonArray
+        val toolCallIds = msgs[1].jsonObject["tool_calls"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }
+        assertEquals(2, toolCallIds.distinct().size)
+        val toolRespIds = msgs.filter { it.jsonObject["role"]!!.jsonPrimitive.content == "tool" }.map { it.jsonObject["tool_call_id"]!!.jsonPrimitive.content }
+        assertEquals(toolCallIds, toolRespIds)
+        assertTrue(gemSse.contains("\"functionCall\""))
+        assertTrue(gemSse.contains("\"k\":1"))
+    }
+
+    @Test
+    fun cloudflareStreamCapAndCustomKeylessEndpoint_failOverAndRouteCleanly() = testApplication {
+        val snap = RouterSnapshot(
+            models = listOf(
+                CatalogModel("cf1", Platform.CLOUDFLARE, "@cf/m", "CF", modality = Modality.CHAT, intelligenceTier = 9),
+                CatalogModel("custom/ollama", Platform.CUSTOM, "llama3.2", "Local Ollama", modality = Modality.CHAT, intelligenceTier = 7, isKeyless = false)
+            ),
+            keys = listOf(
+                KeyRecord(1L, Platform.CLOUDFLARE, "CF", "enc", "tok", baseUrl = mockUpstream.url("/client/v4").toString(), status = KeyStatus.HEALTHY),
+                KeyRecord(2L, Platform.CUSTOM, "Local", "", "free", baseUrl = mockUpstream.url("/local/v1").toString(), status = KeyStatus.HEALTHY, isKeylessSentinel = true)
+            ),
+            profiles = mapOf("default" to listOf("cf1", "custom/ollama")),
+            activeProfile = "default",
+            aliases = emptyMap(),
+            settings = mapOf("routing_strategy" to "active")
+        )
+        val ds = object : RouterDataSource by FakeRouterDataSource(snap) {
+            override fun decryptKey(key: KeyRecord): String = if (key.platform == Platform.CLOUDFLARE) "acc:tok" else ""
+        }
+        val ledger = RateLedger(store = InMemoryLedgerStore())
+        val cooldowns = CooldownManager()
+        val selector = CandidateSelector(ledger, cooldowns, StickySessionStore())
+        val registry = ProviderRegistry(okHttp, cloudflareDailyCap = 1)
+        val engine = RouterEngine(ds, selector, ledger, cooldowns, registry, MediaAdapters(okHttp), ResponseCache(), FusionOrchestrator(selector, ledger, cooldowns, registry, ds))
+        val server = GatewayServer(engine, ds, selector)
+        application { with(server) { configureGateway() } }
+
+        mockUpstream.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Ollama keyless ok\"}}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+                    "data: [DONE]\n\n"
+            )
+        )
+        val res = client.post("/v1/chat/completions") {
+            header("Authorization", "Bearer freellmapi-test-token")
+            contentType(ContentType.Application.Json)
+            setBody("""{"model":"auto","stream":true,"messages":[{"role":"user","content":"Hello world longer than 4 chars"}]}""")
+        }
+        assertEquals(HttpStatusCode.OK, res.status)
+        assertEquals("custom/llama3.2", res.headers["X-Routed-Via"])
+        assertTrue(res.bodyAsText().contains("Ollama keyless ok"))
+    }
+
+    @Test
+    fun localTtsFallbackAndMediaLogging_workCleanly() = testApplication {
+        val snap = baseSnapshot().copy(
+            models = baseSnapshot().models + CatalogModel("ovh/bge-m3", Platform.OVH, "bge-m3", "BGE", modality = Modality.EMBEDDING, embeddingFamily = "bge-m3", embeddingDimensions = 1024, isKeyless = true),
+            keys = baseSnapshot().keys + KeyRecord(9L, Platform.OVH, "OVH", "", "free", baseUrl = mockUpstream.url("/ovh/v1").toString(), status = KeyStatus.HEALTHY, isKeylessSentinel = true),
+            aliases = mapOf("embedding_default" to "bge-m3"),
+            settings = mapOf("local_tts_fallback" to "true")
+        )
+        val ds = FakeRouterDataSource(snap)
+        val ledger = RateLedger(store = InMemoryLedgerStore())
+        val cooldowns = CooldownManager()
+        val selector = CandidateSelector(ledger, cooldowns, StickySessionStore())
+        val registry = ProviderRegistry(okHttp)
+        val ttsFallback = LocalTtsSynthesizer { text -> AudioResult("RIFF$text".toByteArray(), "audio/wav", "local/android-tts") }
+        val engine = RouterEngine(ds, selector, ledger, cooldowns, registry, MediaAdapters(okHttp), ResponseCache(), FusionOrchestrator(selector, ledger, cooldowns, registry, ds), localTts = ttsFallback)
+        val server = GatewayServer(engine, ds, selector)
+        application { with(server) { configureGateway() } }
+
+        mockUpstream.enqueue(MockResponse().setBody("""{"data":[{"index":0,"embedding":[0.1,0.2]}],"usage":{"prompt_tokens":3,"total_tokens":3}}"""))
+        val embRes = client.post("/v1/embeddings") {
+            header("Authorization", "Bearer freellmapi-test-token")
+            contentType(ContentType.Application.Json)
+            setBody("""{"model":"auto","input":"hi"}""")
+        }
+        assertEquals(HttpStatusCode.OK, embRes.status)
+        assertTrue(ds.logs.any { it.endpoint == "/v1/embeddings" && it.statusCode == 200 })
+
+        val ttsRes = client.post("/v1/audio/speech") {
+            header("Authorization", "Bearer freellmapi-test-token")
+            contentType(ContentType.Application.Json)
+            setBody("""{"model":"auto","input":"hello"}""")
+        }
+        assertEquals(HttpStatusCode.OK, ttsRes.status)
+        assertEquals("local/android-tts", ttsRes.headers["X-Routed-Via"])
+        assertTrue(ds.logs.any { it.endpoint == "/v1/audio/speech" && it.statusCode == 200 })
+    }
+
+    @Test
+    fun fusion_cancellationDoesNotCooldownAndSuccessRecordsActualTokensInLedger() = runTest {
+        val u1 = mockUpstream.url("/fp1/v1").toString()
+        val u2 = mockUpstream.url("/fp2/v1").toString()
+        val snap = RouterSnapshot(
+            models = listOf(
+                CatalogModel("f1", Platform.GROQ, "m1", "M1", intelligenceTier = 9, tpmLimit = 100),
+                CatalogModel("f2", Platform.CEREBRAS, "m2", "M2", intelligenceTier = 8, tpmLimit = 100)
+            ),
+            keys = listOf(
+                KeyRecord(1L, Platform.GROQ, "G", "e", "1", baseUrl = u1, status = KeyStatus.HEALTHY),
+                KeyRecord(2L, Platform.CEREBRAS, "C", "e", "2", baseUrl = u2, status = KeyStatus.HEALTHY)
+            ),
+            profiles = mapOf("default" to listOf("f1", "f2")),
+            activeProfile = "default",
+            aliases = emptyMap(),
+            settings = mapOf("routing_strategy" to "smart", "fusion_panel_size" to "2")
+        )
+        val ds = FakeRouterDataSource(snap)
+        val ledger = RateLedger(store = InMemoryLedgerStore())
+        val cooldowns = CooldownManager()
+        val selector = CandidateSelector(ledger, cooldowns, StickySessionStore())
+        val registry = ProviderRegistry(okHttp)
+        val fusion = FusionOrchestrator(selector, ledger, cooldowns, registry, ds)
+        val engine = RouterEngine(ds, selector, ledger, cooldowns, registry, MediaAdapters(okHttp), ResponseCache(), fusion)
+
+        // 1. Cancelled Fusion call must NOT record failure cooldowns
+        mockUpstream.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setBodyDelay(500, TimeUnit.MILLISECONDS)
+                    .setBody("""{"id":"d","choices":[{"message":{"role":"assistant","content":"Slow"}}]}""")
+        }
+        val job = launch {
+            engine.executeChat(UnifiedChatRequest("fusion", listOf(ChatMessage("user", "hi"))), RequestMeta("/v1/chat/completions"))
+        }
+        delay(80)
+        job.cancel()
+        job.join()
+        assertFalse(cooldowns.isCoolingDown(1L, "f1"))
+        assertFalse(cooldowns.isCoolingDown(2L, "f2"))
+
+        // 2. Successful Fusion call must charge actual tokens to RateLedger (so 90 prompt + 20 comp exceeds tpmLimit=100)
+        mockUpstream.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setBody("""{"id":"d","choices":[{"message":{"role":"assistant","content":"Fast"}}],"usage":{"prompt_tokens":90,"completion_tokens":20,"total_tokens":110}}""")
+        }
+        engine.executeChat(UnifiedChatRequest("fusion", listOf(ChatMessage("user", "hi"))), RequestMeta("/v1/chat/completions"))
+        assertFalse(ledger.canAccept(1L, snap.models[0]))
+    }
+
+    @Test
+    fun streamCacheHit_logsRequestAndSavedTokens() = testApplication {
+        val snap = baseSnapshot().copy(settings = mapOf("cache_enabled" to "true", "routing_strategy" to "active"))
+        val ds = FakeRouterDataSource(snap)
+        val ledger = RateLedger(store = InMemoryLedgerStore())
+        val cooldowns = CooldownManager()
+        val selector = CandidateSelector(ledger, cooldowns, StickySessionStore())
+        val registry = ProviderRegistry(okHttp)
+        val engine = RouterEngine(ds, selector, ledger, cooldowns, registry, MediaAdapters(okHttp), ResponseCache(), FusionOrchestrator(selector, ledger, cooldowns, registry, ds))
+        val server = GatewayServer(engine, ds, selector)
+        application { with(server) { configureGateway() } }
+
+        mockUpstream.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Cached\"}}]}\n\n" +
+                    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n" +
+                    "data: [DONE]\n\n"
+            )
+        )
+        repeat(2) {
+            client.post("/v1/chat/completions") {
+                header("Authorization", "Bearer freellmapi-test-token")
+                contentType(ContentType.Application.Json)
+                setBody("""{"model":"auto","stream":true,"messages":[{"role":"user","content":"cache me"}]}""")
+            }.bodyAsText()
+        }
+        assertEquals(2, ds.logs.size)
+        assertTrue(ds.logs[1].cacheHit)
+        assertTrue(ds.logs[1].savedTokens >= 15)
+    }
+
+    @Test
+    fun openChatStream_returnsImmediatelyWithoutDeadlockingWithContextIo() = runBlocking {
+        val (_, engine, _) = buildGateway(baseSnapshot())
+        mockUpstream.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"First\"}}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Second\"}}]}\n\n" +
+                    "data: [DONE]\n\n"
+            ).throttleBody(8, 120, TimeUnit.MILLISECONDS)
+        )
+        val outcome = withTimeout(5_000L) {
+            withContext(Dispatchers.IO) {
+                engine.openChatStream(
+                    UnifiedChatRequest(model = "auto", messages = listOf(ChatMessage("user", "hi")), stream = true),
+                    RequestMeta(endpoint = "/playground")
+                )
+            }
+        }
+        assertTrue(outcome is StreamOpenOutcome.Ready)
+        val events = (outcome as StreamOpenOutcome.Ready).session.events.toList()
+        val text = events.filterIsInstance<UnifiedStreamEvent.Delta>().mapNotNull { it.contentDelta }.joinToString("")
+        assertEquals("FirstSecond", text)
     }
 }

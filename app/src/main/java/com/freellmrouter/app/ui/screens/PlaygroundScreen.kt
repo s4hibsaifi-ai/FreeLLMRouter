@@ -54,6 +54,8 @@ fun PlaygroundScreen(ui: UiState, vm: AppViewModel) {
     var attachedTextBody by remember { mutableStateOf<String?>(null) }
     var editingMessage by remember { mutableStateOf<StoredChatMessage?>(null) }
     var editBuffer by remember { mutableStateOf("") }
+    var showModelPicker by remember { mutableStateOf(false) }
+    var modelSearch by remember { mutableStateOf("") }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
@@ -125,8 +127,15 @@ fun PlaygroundScreen(ui: UiState, vm: AppViewModel) {
         }
 
         // Model selector
-        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            modelChoices.take(15).forEach { id ->
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(onClick = { showModelPicker = true }) {
+                Text("Model: ${ui.selectedChatModel} ▾")
+            }
+            listOf("auto", "auto:smart", "auto:fast", "fusion").forEach { id ->
                 FilterChip(
                     selected = ui.selectedChatModel == id,
                     onClick = { vm.selectChatModel(id) },
@@ -254,6 +263,36 @@ fun PlaygroundScreen(ui: UiState, vm: AppViewModel) {
                 }) { Text("Resend") }
             },
             dismissButton = { TextButton(onClick = { editingMessage = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (showModelPicker) {
+        val matching = remember(modelChoices, modelSearch) {
+            if (modelSearch.isBlank()) modelChoices
+            else modelChoices.filter { it.contains(modelSearch, ignoreCase = true) }
+        }
+        AlertDialog(
+            onDismissRequest = { showModelPicker = false },
+            title = { Text("Select Model (${modelChoices.size})") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = modelSearch,
+                        onValueChange = { modelSearch = it },
+                        label = { Text("Filter models…") },
+                        singleLine = true
+                    )
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(matching) { id ->
+                            TextButton(onClick = {
+                                vm.selectChatModel(id)
+                                showModelPicker = false
+                            }) { Text(id) }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showModelPicker = false }) { Text("Close") } }
         )
     }
 }

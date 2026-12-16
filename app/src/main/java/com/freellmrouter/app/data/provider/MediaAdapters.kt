@@ -145,8 +145,8 @@ class MediaAdapters(private val client: OkHttpClient) {
 
         val normalized = dataArr.map { elem ->
             val obj = elem.jsonObject
-            val rawUrl = obj["url"]?.jsonPrimitive?.content
-            val rawB64 = obj["b64_json"]?.jsonPrimitive?.content
+            val rawUrl = obj["url"].asNullableString()
+            val rawB64 = obj["b64_json"].asNullableString()
             if (responseFormat == "b64_json") {
                 val finalB64 = rawB64 ?: rawUrl?.let { fetchImageAsBase64(it) }
                     ?: throw ProviderHttpException(502, "Missing image URL/b64_json")

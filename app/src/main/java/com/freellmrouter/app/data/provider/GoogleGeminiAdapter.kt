@@ -12,8 +12,9 @@ import com.freellmrouter.app.domain.model.UnifiedChatResponse
 import com.freellmrouter.app.domain.model.UnifiedStreamEvent
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.transform
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -186,8 +187,18 @@ class GoogleGeminiAdapter(
         if (genCfg.isNotEmpty()) put("generationConfig", genCfg)
     }
 
+    private fun canonicalizeElement(elem: JsonElement): JsonElement = when (elem) {
+        is JsonObject -> buildJsonObject {
+            elem.keys.sorted().forEach { k -> put(k, canonicalizeElement(elem[k]!!)) }
+        }
+        is JsonArray -> buildJsonArray {
+            elem.forEach { add(canonicalizeElement(it)) }
+        }
+        else -> elem
+    }
+
     private fun normalizeJson(raw: String): String =
-        runCatching { HttpSupport.json.parseToJsonElement(raw).toString() }.getOrDefault(raw.trim())
+        runCatching { canonicalizeElement(HttpSupport.json.parseToJsonElement(raw)).toString() }.getOrDefault(raw.trim())
 
     override suspend fun chat(ctx: ProviderCallContext, req: UnifiedChatRequest): UnifiedChatResponse {
         val start = System.currentTimeMillis()
@@ -214,30 +225,38 @@ class GoogleGeminiAdapter(
             .post(buildPayload(req).toString().toRequestBody(OpenAICompatAdapter.JSON_MEDIA))
             .build()
         return HttpSupport.streamSseData(HttpSupport.clientWithTimeout(client, maxOf(ctx.timeoutMs, 60_000L)), httpReq)
-            .mapNotNull { data ->
-                if (data == "[DONE]") return@mapNotNull UnifiedStreamEvent.Done
+            .transform { data ->
+                if (data == "[DONE]") {
+                    emit(UnifiedStreamEvent.Done)
+                    return@transform
+                }
                 val obj = runCatching { HttpSupport.json.parseToJsonElement(data).jsonObject }.getOrNull()
-                    ?: return@mapNotNull null
-                val parts = obj["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-                    ?.get("content")?.jsonObject?.get("parts")?.jsonArray
-                val text = parts?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.content }?.joinToString("")
+                    ?: return@transform
+                val cand = obj["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                val parts = cand?.get("content")?.jsonObject?.get("parts")?.jsonArray
+                val text = parts?.mapNotNull { it.jsonObject["text"].asNullableString() }?.joinToString("")
                 val toolCalls = extractToolCalls(parts)
                 val toolDeltas = toolCalls.mapIndexed { idx, tc ->
                     ToolCallDelta(idx, tc.id, tc.function.name, tc.function.arguments)
                 }
-                val usage = obj["usageMetadata"]?.jsonObject?.let {
+                val finishReason = when {
+                    toolDeltas.isNotEmpty() -> "tool_calls"
+                    cand?.get("finishReason").asNullableString() == "STOP" -> "stop"
+                    else -> cand?.get("finishReason").asNullableString()?.lowercase()
+                }
+                if (!text.isNullOrEmpty() || toolDeltas.isNotEmpty() || finishReason != null) {
+                    emit(
+                        UnifiedStreamEvent.Delta(
+                            contentDelta = text?.takeIf { it.isNotEmpty() },
+                            toolCallDeltas = toolDeltas,
+                            finishReason = finishReason
+                        )
+                    )
+                }
+                obj["usageMetadata"]?.jsonObject?.let {
                     val p = it["promptTokenCount"]?.jsonPrimitive?.intOrNull ?: 0
                     val c = it["candidatesTokenCount"]?.jsonPrimitive?.intOrNull ?: 0
-                    TokenUsage(p, c, p + c)
-                }
-                if (text.isNullOrEmpty() && toolDeltas.isEmpty()) {
-                    usage?.let { UnifiedStreamEvent.Usage(it) }
-                } else {
-                    UnifiedStreamEvent.Delta(
-                        contentDelta = text?.takeIf { it.isNotEmpty() },
-                        toolCallDeltas = toolDeltas,
-                        finishReason = if (toolDeltas.isNotEmpty()) "tool_calls" else null
-                    )
+                    emit(UnifiedStreamEvent.Usage(TokenUsage(p, c, p + c)))
                 }
             }
             .catch { e ->
@@ -278,10 +297,10 @@ class GoogleGeminiAdapter(
         parts.forEachIndexed { idx, elem ->
             val obj = elem.jsonObject
             val fc = obj["functionCall"] as? JsonObject ?: return@forEachIndexed
-            val name = fc["name"]?.jsonPrimitive?.content ?: return@forEachIndexed
+            val name = fc["name"].asNullableString() ?: return@forEachIndexed
             val args = fc["args"]?.toString() ?: "{}"
             val callId = "call_gemini_${idx + 1}_${System.nanoTime() and 0xFFFF}"
-            val sig = obj["thoughtSignature"]?.jsonPrimitive?.content
+            val sig = obj["thoughtSignature"].asNullableString()
             if (!sig.isNullOrBlank()) {
                 thoughtSignatures.put(callId, name, normalizeJson(args), sig)
             }

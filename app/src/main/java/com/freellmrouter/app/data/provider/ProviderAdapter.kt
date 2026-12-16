@@ -57,8 +57,16 @@ interface ProviderAdapter {
 }
 
 class ProviderRegistry(
-    private val client: OkHttpClient
+    private val client: OkHttpClient,
+    cloudflareDailyCap: Int = 10_000
 ) {
+    private val openRouterConfig = OpenAICompatConfig(
+        platform = Platform.OPENROUTER,
+        baseUrl = Platform.OPENROUTER.defaultBaseUrl,
+        validateUrl = "https://openrouter.ai/api/v1/key",
+        extraHeaders = mapOf("HTTP-Referer" to "http://localhost:3001", "X-Title" to "FreeLLMRouter")
+    )
+
     private val adapters: Map<Platform, ProviderAdapter> = mapOf(
         Platform.KILO to OpenAICompatAdapter(
             client,
@@ -83,14 +91,7 @@ class ProviderRegistry(
             client,
             OpenAICompatConfig(platform = Platform.CEREBRAS, baseUrl = Platform.CEREBRAS.defaultBaseUrl)
         ),
-        Platform.OPENROUTER to OpenAICompatAdapter(
-            client,
-            OpenAICompatConfig(
-                platform = Platform.OPENROUTER,
-                baseUrl = Platform.OPENROUTER.defaultBaseUrl,
-                extraHeaders = mapOf("HTTP-Referer" to "http://localhost:3001", "X-Title" to "FreeLLMRouter")
-            )
-        ),
+        Platform.OPENROUTER to OpenAICompatAdapter(client, openRouterConfig),
         Platform.MISTRAL to OpenAICompatAdapter(
             client,
             OpenAICompatConfig(platform = Platform.MISTRAL, baseUrl = Platform.MISTRAL.defaultBaseUrl)
@@ -104,7 +105,7 @@ class ProviderRegistry(
                 defaultTimeoutMs = 180_000L
             )
         ),
-        Platform.CLOUDFLARE to CloudflareAdapter(client),
+        Platform.CLOUDFLARE to CloudflareAdapter(client, dailyNeuronCap = cloudflareDailyCap),
         Platform.COHERE to OpenAICompatAdapter(
             client,
             OpenAICompatConfig(platform = Platform.COHERE, baseUrl = Platform.COHERE.defaultBaseUrl)
@@ -129,12 +130,21 @@ class ProviderRegistry(
         ),
         Platform.CUSTOM to OpenAICompatAdapter(
             client,
-            OpenAICompatConfig(platform = Platform.CUSTOM, baseUrl = "", defaultTimeoutMs = 120_000L)
+            OpenAICompatConfig(platform = Platform.CUSTOM, baseUrl = "", keyless = true, defaultTimeoutMs = 120_000L)
         )
     )
 
     fun adapterFor(platform: Platform): ProviderAdapter =
         adapters[platform] ?: error("No adapter registered for $platform")
+
+    fun validateUrlFor(platform: Platform): String? =
+        if (platform == Platform.OPENROUTER) openRouterConfig.validateUrl else null
+}
+
+internal fun kotlinx.serialization.json.JsonElement?.asNullableString(): String? {
+    val prim = this?.takeUnless { it is kotlinx.serialization.json.JsonNull } as? kotlinx.serialization.json.JsonPrimitive
+        ?: return null
+    return prim.content
 }
 
 internal object HttpSupport {

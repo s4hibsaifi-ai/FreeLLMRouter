@@ -36,6 +36,8 @@ class CryptoAndImportTest {
 
         assertNull(KeyValidator.validatePrintableAsciiKey("AIzaSyValid123_abc-XYZ"))
         assertNotNull(KeyValidator.validatePrintableAsciiKey("   "))
+        assertNull(KeyValidator.validateKeyForPlatform(Platform.CUSTOM, ""))
+        assertNotNull(KeyValidator.validateKeyForPlatform(Platform.GROQ, ""))
     }
 
     @Test

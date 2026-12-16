@@ -213,7 +213,7 @@ class CandidateSelector(
             key.enabled &&
                 key.platform == model.platform &&
                 key.status != KeyStatus.INVALID &&
-                (!key.isKeylessSentinel || model.isKeyless)
+                (!key.isKeylessSentinel || model.isKeyless || model.platform == com.freellmrouter.app.domain.model.Platform.CUSTOM)
         }
 
     private fun buildReadyPairs(models: List<CatalogModel>, keys: List<KeyRecord>): List<RouteCandidate> {

@@ -23,10 +23,10 @@ import com.freellmrouter.app.domain.pipeline.PromptCompressor
 import com.freellmrouter.app.domain.pipeline.ResponseCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
@@ -110,6 +110,10 @@ sealed interface MediaOutcome<out T> {
     data class Error(val statusCode: Int, val code: String, val message: String) : MediaOutcome<Nothing>
 }
 
+fun interface LocalTtsSynthesizer {
+    suspend fun synthesizeWav(text: String): AudioResult
+}
+
 class RouterEngine(
     private val dataSource: RouterDataSource,
     private val selector: CandidateSelector,
@@ -119,7 +123,8 @@ class RouterEngine(
     private val media: MediaAdapters,
     private val cache: ResponseCache,
     private val fusion: FusionOrchestrator,
-    private val sticky: StickySessionStore = StickySessionStore()
+    private val sticky: StickySessionStore = StickySessionStore(),
+    private val localTts: LocalTtsSynthesizer? = null
 ) {
     private fun shouldUseCache(settings: Map<String, String>, cacheHeader: String?): Boolean {
         return when (cacheHeader?.trim()?.lowercase()) {
@@ -288,6 +293,23 @@ class RouterEngine(
 
         if (cacheKey != null) {
             cache.getStream(cacheKey)?.let { hit ->
+                val savedUsage = hit.events.filterIsInstance<UnifiedStreamEvent.Usage>().lastOrNull()?.usage
+                val savedTok = (savedUsage?.totalTokens ?: 0) + comp.savedTokensEstimate
+                dataSource.logRequest(
+                    RequestLogEntry(
+                        endpoint = meta.endpoint,
+                        requestedModel = req.model,
+                        routedVia = hit.routedVia,
+                        statusCode = 200,
+                        ttftMs = 0,
+                        totalMs = 0,
+                        promptTokens = 0,
+                        completionTokens = 0,
+                        savedTokens = savedTok,
+                        cacheHit = true,
+                        compressed = comp.savedTokensEstimate > 0
+                    )
+                )
                 return StreamOpenOutcome.Ready(
                     StreamSession(
                         routedVia = hit.routedVia,
@@ -344,15 +366,17 @@ class RouterEngine(
 
             val ctx = buildContext(cand)
             val attemptStart = System.currentTimeMillis()
-            val upstream = registry.adapterFor(cand.model.platform).chatStream(ctx, compressedReq)
-            val parentCtx = currentCoroutineContext()
-            val attemptJob = SupervisorJob(parentCtx[Job])
-            val attemptScope = CoroutineScope(parentCtx + attemptJob)
-            val iteratorChannel = upstream.produceIn(attemptScope)
+            // Standalone SupervisorJob prevents withContext callers from hanging on return while keeping cancellation atomic via finally
+            val attemptJob = SupervisorJob()
+            val attemptScope = CoroutineScope(Dispatchers.IO + attemptJob)
+            var iteratorChannel: kotlinx.coroutines.channels.ReceiveChannel<UnifiedStreamEvent>? = null
 
             try {
+                val upstream = registry.adapterFor(cand.model.platform).chatStream(ctx, compressedReq)
+                val ch = upstream.produceIn(attemptScope)
+                iteratorChannel = ch
                 // Pull first event before committing HTTP headers so pre-first-token 429/5xx fails over cleanly
-                val firstRes = iteratorChannel.receiveCatching()
+                val firstRes = ch.receiveCatching()
                 val firstEvent: UnifiedStreamEvent? = if (firstRes.isClosed) {
                     val cause = firstRes.exceptionOrNull()
                     if (cause != null) throw cause
@@ -365,7 +389,6 @@ class RouterEngine(
                 val outFlow = flow {
                     val recorded = mutableListOf<UnifiedStreamEvent>()
                     var usage = TokenUsage()
-                    var completed = false
                     try {
                         suspend fun emitRecorded(ev: UnifiedStreamEvent) {
                             recorded += ev
@@ -373,7 +396,20 @@ class RouterEngine(
                             emit(ev)
                         }
                         if (firstEvent != null) emitRecorded(firstEvent)
-                        for (ev in iteratorChannel) {
+                        while (true) {
+                            val res = ch.receiveCatching()
+                            if (res.isClosed) {
+                                val cause = res.exceptionOrNull()
+                                if (cause != null) {
+                                    if (cause is CancellationException) throw cause
+                                    val status = (cause as? ProviderHttpException)?.statusCode ?: 502
+                                    cooldowns.recordFailure(cand.key.id, cand.model.id, status)
+                                    emit(UnifiedStreamEvent.Error(status, cause.message ?: "Stream interrupted"))
+                                    return@flow
+                                }
+                                break
+                            }
+                            val ev = res.getOrThrow()
                             if (ev is UnifiedStreamEvent.Done) continue
                             emitRecorded(ev)
                         }
@@ -386,7 +422,6 @@ class RouterEngine(
                             emitRecorded(UnifiedStreamEvent.Usage(usage))
                         }
                         emitRecorded(UnifiedStreamEvent.Done)
-                        completed = true
                         val totalMs = (System.currentTimeMillis() - attemptStart).coerceAtLeast(1)
                         cooldowns.recordSuccess(cand.key.id, cand.model.id, ttft, totalMs)
                         ledger.recordTokensOnly(cand.key.id, cand.model, (usage.promptTokens - estTokens).coerceAtLeast(0), usage.completionTokens)
@@ -395,33 +430,25 @@ class RouterEngine(
                         dataSource.logRequest(
                             RequestLogEntry(meta.endpoint, req.model, routedVia, 200, ttft, totalMs, usage.promptTokens, usage.completionTokens, comp.savedTokensEstimate, false, comp.savedTokensEstimate > 0)
                         )
-                    } catch (e: CancellationException) {
-                        attemptJob.cancel()
-                        throw e
-                    } catch (e: Exception) {
-                        if (!completed) {
-                            val status = (e as? ProviderHttpException)?.statusCode ?: 502
-                            cooldowns.recordFailure(cand.key.id, cand.model.id, status)
-                            emit(UnifiedStreamEvent.Error(status, e.message ?: "Stream interrupted"))
-                        }
                     } finally {
-                        iteratorChannel.cancel()
+                        ch.cancel()
                         attemptJob.cancel()
                     }
                 }
                 return StreamOpenOutcome.Ready(StreamSession(routedVia, comp.headerValue, false, outFlow))
             } catch (e: CancellationException) {
-                iteratorChannel.cancel()
+                iteratorChannel?.cancel()
                 attemptJob.cancel()
                 throw e
             } catch (e: ProviderHttpException) {
-                iteratorChannel.cancel()
+                iteratorChannel?.cancel()
                 attemptJob.cancel()
                 lastStatus = if (e.statusCode == 401 || e.statusCode == 403) 502 else e.statusCode
                 lastError = "Upstream ${cand.model.platform.id} HTTP ${e.statusCode}"
+                ledger.syncFromHeaders(cand.key.id, cand.model, e.responseHeaders)
                 cooldowns.recordFailure(cand.key.id, cand.model.id, e.statusCode, e.retryAfterSec, e.dailyQuotaExhausted)
             } catch (e: Exception) {
-                iteratorChannel.cancel()
+                iteratorChannel?.cancel()
                 attemptJob.cancel()
                 lastStatus = 502
                 lastError = "${cand.model.platform.id}: ${e.message ?: "error"}"
@@ -432,90 +459,134 @@ class RouterEngine(
     }
 
     suspend fun executeEmbedding(model: String, inputs: List<String>, inputType: String?): MediaOutcome<EmbeddingResult> {
+        val start = System.currentTimeMillis()
         val snap = dataSource.snapshot()
         val sel = selector.selectCandidates(RouteRequest(requestedModel = model, modality = Modality.EMBEDDING), snap)
         val candidates = when (sel) {
-            is SelectionResult.Error -> return MediaOutcome.Error(sel.statusCode, sel.code, sel.message)
+            is SelectionResult.Error -> {
+                dataSource.logRequest(RequestLogEntry("/v1/embeddings", model, null, sel.statusCode, 0, System.currentTimeMillis() - start, 0, 0, errorSummary = sel.message))
+                return MediaOutcome.Error(sel.statusCode, sel.code, sel.message)
+            }
             is SelectionResult.Success -> sel.candidates
         }
         for (cand in candidates) {
             if (!ledger.reserveAndRecord(cand.key.id, cand.model, 10, 0)) continue
             try {
                 val res = media.embed(buildContext(cand), inputs, inputType)
-                cooldowns.recordSuccess(cand.key.id, cand.model.id, 50, 50)
-                return MediaOutcome.Success(res, "${cand.model.platform.id}/${cand.model.upstreamModelId}")
+                val via = "${cand.model.platform.id}/${cand.model.upstreamModelId}"
+                val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1)
+                cooldowns.recordSuccess(cand.key.id, cand.model.id, elapsed, elapsed)
+                ledger.recordTokensOnly(cand.key.id, cand.model, res.usage.promptTokens, 0)
+                dataSource.logRequest(RequestLogEntry("/v1/embeddings", model, via, 200, elapsed, elapsed, res.usage.promptTokens, 0))
+                return MediaOutcome.Success(res, via)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: ProviderHttpException) {
-                cooldowns.recordFailure(cand.key.id, cand.model.id, e.statusCode, e.retryAfterSec)
-            } catch (_: IOException) {
+                cooldowns.recordFailure(cand.key.id, cand.model.id, e.statusCode, e.retryAfterSec, e.dailyQuotaExhausted)
+            } catch (_: Exception) {
                 cooldowns.recordFailure(cand.key.id, cand.model.id, 502)
             }
         }
+        dataSource.logRequest(RequestLogEntry("/v1/embeddings", model, null, 503, 0, System.currentTimeMillis() - start, 0, 0, errorSummary = "All embedding candidates failed"))
         return MediaOutcome.Error(503, "embedding_failed", "All embedding candidates failed.")
     }
 
     suspend fun executeImage(model: String, prompt: String, responseFormat: String, size: String?): MediaOutcome<ImageResult> {
+        val start = System.currentTimeMillis()
         val snap = dataSource.snapshot()
         val sel = selector.selectCandidates(RouteRequest(requestedModel = model, modality = Modality.IMAGE), snap)
         val candidates = when (sel) {
-            is SelectionResult.Error -> return MediaOutcome.Error(sel.statusCode, sel.code, sel.message)
+            is SelectionResult.Error -> {
+                dataSource.logRequest(RequestLogEntry("/v1/images/generations", model, null, sel.statusCode, 0, System.currentTimeMillis() - start, 0, 0, errorSummary = sel.message))
+                return MediaOutcome.Error(sel.statusCode, sel.code, sel.message)
+            }
             is SelectionResult.Success -> sel.candidates
         }
         for (cand in candidates) {
             if (!ledger.reserveAndRecord(cand.key.id, cand.model, 10, 0)) continue
             try {
                 val res = media.generateImage(buildContext(cand), prompt, responseFormat, size)
-                cooldowns.recordSuccess(cand.key.id, cand.model.id, 100, 100)
+                val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1)
+                cooldowns.recordSuccess(cand.key.id, cand.model.id, elapsed, elapsed)
+                dataSource.logRequest(RequestLogEntry("/v1/images/generations", model, res.routedVia, 200, elapsed, elapsed, 0, 0))
                 return MediaOutcome.Success(res, res.routedVia)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: ProviderHttpException) {
                 cooldowns.recordFailure(cand.key.id, cand.model.id, e.statusCode, e.retryAfterSec)
             } catch (_: Exception) {
                 cooldowns.recordFailure(cand.key.id, cand.model.id, 502)
             }
         }
+        dataSource.logRequest(RequestLogEntry("/v1/images/generations", model, null, 503, 0, System.currentTimeMillis() - start, 0, 0, errorSummary = "All image candidates failed"))
         return MediaOutcome.Error(503, "image_failed", "All image generation candidates failed.")
     }
 
     suspend fun executeSpeech(model: String, text: String, voice: String?, format: String): MediaOutcome<AudioResult> {
+        val start = System.currentTimeMillis()
         val snap = dataSource.snapshot()
         val sel = selector.selectCandidates(RouteRequest(requestedModel = model, modality = Modality.TTS), snap)
-        val candidates = when (sel) {
-            is SelectionResult.Error -> return MediaOutcome.Error(sel.statusCode, sel.code, sel.message)
-            is SelectionResult.Success -> sel.candidates
-        }
+        val candidates = (sel as? SelectionResult.Success)?.candidates.orEmpty()
         for (cand in candidates) {
             if (!ledger.reserveAndRecord(cand.key.id, cand.model, 10, 0)) continue
             try {
                 val res = media.speech(buildContext(cand), text, voice, format)
-                cooldowns.recordSuccess(cand.key.id, cand.model.id, 100, 100)
+                val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1)
+                cooldowns.recordSuccess(cand.key.id, cand.model.id, elapsed, elapsed)
+                dataSource.logRequest(RequestLogEntry("/v1/audio/speech", model, res.routedVia, 200, elapsed, elapsed, 0, 0))
                 return MediaOutcome.Success(res, res.routedVia)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: ProviderHttpException) {
                 cooldowns.recordFailure(cand.key.id, cand.model.id, e.statusCode, e.retryAfterSec)
             } catch (_: Exception) {
                 cooldowns.recordFailure(cand.key.id, cand.model.id, 502)
             }
         }
-        return MediaOutcome.Error(503, "tts_failed", "All TTS candidates failed.")
+        if (snap.settings["local_tts_fallback"] == "true" && localTts != null) {
+            try {
+                val localRes = localTts.synthesizeWav(text)
+                val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1)
+                dataSource.logRequest(RequestLogEntry("/v1/audio/speech", model, localRes.routedVia, 200, elapsed, elapsed, 0, 0))
+                return MediaOutcome.Success(localRes, localRes.routedVia)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {}
+        }
+        val errCode = (sel as? SelectionResult.Error)?.statusCode ?: 503
+        val errMsg = (sel as? SelectionResult.Error)?.message ?: "All TTS candidates failed."
+        dataSource.logRequest(RequestLogEntry("/v1/audio/speech", model, null, errCode, 0, System.currentTimeMillis() - start, 0, 0, errorSummary = errMsg))
+        return MediaOutcome.Error(errCode, "tts_failed", errMsg)
     }
 
     suspend fun executeTranscription(model: String, bytes: ByteArray, fileName: String, mimeType: String): MediaOutcome<TranscriptionResult> {
+        val start = System.currentTimeMillis()
         val snap = dataSource.snapshot()
         val sel = selector.selectCandidates(RouteRequest(requestedModel = model, modality = Modality.STT), snap)
         val candidates = when (sel) {
-            is SelectionResult.Error -> return MediaOutcome.Error(sel.statusCode, sel.code, sel.message)
+            is SelectionResult.Error -> {
+                dataSource.logRequest(RequestLogEntry("/v1/audio/transcriptions", model, null, sel.statusCode, 0, System.currentTimeMillis() - start, 0, 0, errorSummary = sel.message))
+                return MediaOutcome.Error(sel.statusCode, sel.code, sel.message)
+            }
             is SelectionResult.Success -> sel.candidates
         }
         for (cand in candidates) {
             if (!ledger.reserveAndRecord(cand.key.id, cand.model, 10, 0)) continue
             try {
                 val res = media.transcribe(buildContext(cand), bytes, fileName, mimeType)
-                cooldowns.recordSuccess(cand.key.id, cand.model.id, 100, 100)
+                val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1)
+                cooldowns.recordSuccess(cand.key.id, cand.model.id, elapsed, elapsed)
+                dataSource.logRequest(RequestLogEntry("/v1/audio/transcriptions", model, res.routedVia, 200, elapsed, elapsed, 0, 0))
                 return MediaOutcome.Success(res, res.routedVia)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: ProviderHttpException) {
                 cooldowns.recordFailure(cand.key.id, cand.model.id, e.statusCode, e.retryAfterSec)
             } catch (_: Exception) {
                 cooldowns.recordFailure(cand.key.id, cand.model.id, 502)
             }
         }
+        dataSource.logRequest(RequestLogEntry("/v1/audio/transcriptions", model, null, 503, 0, System.currentTimeMillis() - start, 0, 0, errorSummary = "All STT candidates failed"))
         return MediaOutcome.Error(503, "stt_failed", "All transcription candidates failed.")
     }
 

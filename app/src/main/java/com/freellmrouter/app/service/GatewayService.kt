@@ -9,18 +9,23 @@ import android.content.Context
 import android.content.Intent
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import com.freellmrouter.app.MainActivity
 import com.freellmrouter.app.data.crypto.AndroidKeyStoreCipher
 import com.freellmrouter.app.data.db.RouterDbHelper
 import com.freellmrouter.app.data.db.RouterRepository
+import com.freellmrouter.app.data.provider.AudioResult
 import com.freellmrouter.app.data.provider.MediaAdapters
 import com.freellmrouter.app.data.provider.ProviderRegistry
 import com.freellmrouter.app.domain.pipeline.ResponseCache
 import com.freellmrouter.app.domain.router.CandidateSelector
 import com.freellmrouter.app.domain.router.CooldownManager
 import com.freellmrouter.app.domain.router.FusionOrchestrator
+import com.freellmrouter.app.domain.router.LocalTtsSynthesizer
 import com.freellmrouter.app.domain.router.RateLedger
 import com.freellmrouter.app.domain.router.RepositoryCooldownStore
 import com.freellmrouter.app.domain.router.RepositoryDataSource
@@ -30,12 +35,19 @@ import com.freellmrouter.app.domain.router.StickySessionStore
 import com.freellmrouter.app.server.GatewayServer
 import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.OkHttpClient
+import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 sealed interface ServerState {
     data object Stopped : ServerState
@@ -80,9 +92,66 @@ object FreeLlmAppContainer {
         val media = MediaAdapters(okHttp)
         val cache = ResponseCache()
         val fusion = FusionOrchestrator(selector, ledger, cooldowns, registry, dataSource)
-        val engine = RouterEngine(dataSource, selector, ledger, cooldowns, registry, media, cache, fusion, sticky)
+        val localTts = AndroidLocalTtsSynthesizer(ctx)
+        val engine = RouterEngine(dataSource, selector, ledger, cooldowns, registry, media, cache, fusion, sticky, localTts)
         val server = GatewayServer(engine, dataSource, selector)
         return AppComponents(repo, ledger, cooldowns, selector, registry, engine, server)
+    }
+}
+
+private class AndroidLocalTtsSynthesizer(private val context: Context) : LocalTtsSynthesizer {
+    override suspend fun synthesizeWav(text: String): AudioResult {
+        val initDeferred = CompletableDeferred<Int>()
+        lateinit var tts: TextToSpeech
+        tts = TextToSpeech(context.applicationContext) { status ->
+            initDeferred.complete(status)
+        }
+        val status = initDeferred.await()
+        if (status != TextToSpeech.SUCCESS) {
+            tts.shutdown()
+            error("Android TTS initialization failed ($status)")
+        }
+        tts.language = Locale.US
+        val outFile = File(context.cacheDir, "tts_${UUID.randomUUID()}.wav")
+        val utteranceId = UUID.randomUUID().toString()
+        return try {
+            suspendCancellableCoroutine { cont ->
+                cont.invokeOnCancellation {
+                    tts.stop()
+                    tts.shutdown()
+                    outFile.delete()
+                }
+                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) {}
+                    override fun onDone(id: String?) {
+                        if (id == utteranceId && !cont.isCancelled) {
+                            val bytes = runCatching { outFile.readBytes() }.getOrDefault(ByteArray(0))
+                            tts.shutdown()
+                            outFile.delete()
+                            cont.resume(AudioResult(bytes, "audio/wav", "local/android-tts"))
+                        }
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(id: String?) {
+                        if (id == utteranceId && !cont.isCancelled) {
+                            tts.shutdown()
+                            outFile.delete()
+                            cont.resumeWithException(IllegalStateException("Android TTS synthesis error"))
+                        }
+                    }
+                })
+                val rc = tts.synthesizeToFile(text, Bundle(), outFile, utteranceId)
+                if (rc != TextToSpeech.SUCCESS && !cont.isCancelled) {
+                    tts.shutdown()
+                    outFile.delete()
+                    cont.resumeWithException(IllegalStateException("TTS synthesizeToFile failed ($rc)"))
+                }
+            }
+        } catch (t: Throwable) {
+            outFile.delete()
+            runCatching { tts.shutdown() }
+            throw t
+        }
     }
 }
 

@@ -34,13 +34,14 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.utils.io.toByteArray
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.IOException
 import java.io.Writer
 import java.net.URLEncoder
 
@@ -340,12 +341,7 @@ class GatewayServer(
                             is StreamOpenOutcome.Ready -> {
                                 call.response.header("X-Routed-Via", encodeHeader(open.session.routedVia))
                                 call.respondTextWriter(ContentType.Text.EventStream) {
-                                    open.session.events.collect { ev ->
-                                        WireTranslators.formatGeminiSseEvent(ev)?.let { line ->
-                                            write(line)
-                                            flush()
-                                        }
-                                    }
+                                    writeGeminiSse(open.session.events)
                                 }
                             }
                         }
@@ -390,11 +386,78 @@ class GatewayServer(
                 call.respondTextWriter(ContentType.Text.EventStream) {
                     s.events.collect { ev ->
                         WireTranslators.formatOpenAiSseEvent(id, servedModel, ev)?.let { line ->
-                            write(line)
-                            flush()
+                            safeWriteFlush(line)
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private fun Writer.safeWriteFlush(text: String) {
+        try {
+            write(text)
+            flush()
+        } catch (e: IOException) {
+            throw CancellationException("Client disconnected", e)
+        }
+    }
+
+    private suspend fun Writer.writeGeminiSse(
+        events: kotlinx.coroutines.flow.Flow<UnifiedStreamEvent>
+    ) {
+        class PendingGemTool(var name: String = "", val args: StringBuilder = StringBuilder())
+        val pendingTools = sortedMapOf<Int, PendingGemTool>()
+        fun flushToolsAsChunk() {
+            if (pendingTools.isEmpty()) return
+            val chunk = buildJsonObject {
+                put("candidates", buildJsonArray {
+                    add(buildJsonObject {
+                        put("content", buildJsonObject {
+                            put("role", JsonPrimitive("model"))
+                            put("parts", buildJsonArray {
+                                pendingTools.values.forEach { pt ->
+                                    val argsObj = runCatching {
+                                        WireTranslators.json.parseToJsonElement(pt.args.toString().ifBlank { "{}" })
+                                    }.getOrElse { buildJsonObject {} }
+                                    add(buildJsonObject {
+                                        put("functionCall", buildJsonObject {
+                                            put("name", JsonPrimitive(pt.name.ifBlank { "tool" }))
+                                            put("args", argsObj)
+                                        })
+                                    })
+                                }
+                            })
+                        })
+                        put("finishReason", JsonPrimitive("STOP"))
+                    })
+                })
+            }
+            safeWriteFlush("data: $chunk\n\n")
+            pendingTools.clear()
+        }
+
+        events.collect { ev ->
+            when (ev) {
+                is UnifiedStreamEvent.Delta -> {
+                    ev.toolCallDeltas.forEach { d ->
+                        val slot = pendingTools.getOrPut(d.index) { PendingGemTool() }
+                        if (!d.name.isNullOrBlank()) slot.name = d.name
+                        if (!d.argumentsDelta.isNullOrEmpty()) slot.args.append(d.argumentsDelta)
+                    }
+                    if (!ev.contentDelta.isNullOrEmpty() || (ev.finishReason != null && pendingTools.isEmpty())) {
+                        WireTranslators.formatGeminiSseEvent(ev.copy(toolCallDeltas = emptyList()))?.let { safeWriteFlush(it) }
+                    }
+                    if (ev.finishReason != null) {
+                        flushToolsAsChunk()
+                    }
+                }
+                is UnifiedStreamEvent.Usage -> {
+                    flushToolsAsChunk()
+                    WireTranslators.formatGeminiSseEvent(ev)?.let { safeWriteFlush(it) }
+                }
+                is UnifiedStreamEvent.Done -> flushToolsAsChunk()
+                is UnifiedStreamEvent.Error -> {}
             }
         }
     }
@@ -413,37 +476,83 @@ class GatewayServer(
                 put("content", buildJsonArray {})
             })
         }
-        write("event: message_start\ndata: $msgStart\n\n")
-        write("event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
-        flush()
+        safeWriteFlush("event: message_start\ndata: $msgStart\n\n")
 
+        var nextBlockIndex = 0
+        var openTextBlockIndex: Int? = null
+        val openToolBlocks = mutableMapOf<Int, Int>()
+        var sawToolCalls = false
         var outTokens = 0
+
+        fun closeOpenTextBlock() {
+            val idx = openTextBlockIndex ?: return
+            safeWriteFlush("event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":$idx}\n\n")
+            openTextBlockIndex = null
+        }
+
         events.collect { ev ->
             when (ev) {
                 is UnifiedStreamEvent.Delta -> {
                     ev.contentDelta?.let { text ->
+                        if (openTextBlockIndex == null) {
+                            val idx = nextBlockIndex++
+                            openTextBlockIndex = idx
+                            safeWriteFlush("event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":$idx,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+                        }
                         val payload = buildJsonObject {
                             put("type", JsonPrimitive("content_block_delta"))
-                            put("index", JsonPrimitive(0))
+                            put("index", JsonPrimitive(openTextBlockIndex!!))
                             put("delta", buildJsonObject {
                                 put("type", JsonPrimitive("text_delta"))
                                 put("text", JsonPrimitive(text))
                             })
                         }
-                        write("event: content_block_delta\ndata: $payload\n\n")
-                        flush()
+                        safeWriteFlush("event: content_block_delta\ndata: $payload\n\n")
+                    }
+                    ev.toolCallDeltas.forEach { d ->
+                        sawToolCalls = true
+                        closeOpenTextBlock()
+                        val blockIdx = openToolBlocks.getOrPut(d.index) {
+                            val idx = nextBlockIndex++
+                            val startObj = buildJsonObject {
+                                put("type", JsonPrimitive("content_block_start"))
+                                put("index", JsonPrimitive(idx))
+                                put("content_block", buildJsonObject {
+                                    put("type", JsonPrimitive("tool_use"))
+                                    put("id", JsonPrimitive(d.id ?: "toolu_$idx"))
+                                    put("name", JsonPrimitive(d.name ?: "tool"))
+                                    put("input", buildJsonObject {})
+                                })
+                            }
+                            safeWriteFlush("event: content_block_start\ndata: $startObj\n\n")
+                            idx
+                        }
+                        d.argumentsDelta?.takeIf { it.isNotEmpty() }?.let { partial ->
+                            val deltaObj = buildJsonObject {
+                                put("type", JsonPrimitive("content_block_delta"))
+                                put("index", JsonPrimitive(blockIdx))
+                                put("delta", buildJsonObject {
+                                    put("type", JsonPrimitive("input_json_delta"))
+                                    put("partial_json", JsonPrimitive(partial))
+                                })
+                            }
+                            safeWriteFlush("event: content_block_delta\ndata: $deltaObj\n\n")
+                        }
                     }
                 }
                 is UnifiedStreamEvent.Usage -> outTokens = ev.usage.completionTokens
                 is UnifiedStreamEvent.Done -> {
-                    write("event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
-                    write("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":$outTokens}}\n\n")
-                    write("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
-                    flush()
+                    closeOpenTextBlock()
+                    openToolBlocks.values.sorted().forEach { idx ->
+                        safeWriteFlush("event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":$idx}\n\n")
+                    }
+                    openToolBlocks.clear()
+                    val stopReason = if (sawToolCalls) "tool_use" else "end_turn"
+                    safeWriteFlush("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"$stopReason\"},\"usage\":{\"output_tokens\":$outTokens}}\n\n")
+                    safeWriteFlush("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
                 }
                 is UnifiedStreamEvent.Error -> {
-                    write("event: error\ndata: ${WireTranslators.openAiErrorJson(ev.message)}\n\n")
-                    flush()
+                    safeWriteFlush("event: error\ndata: ${WireTranslators.openAiErrorJson(ev.message)}\n\n")
                 }
             }
         }

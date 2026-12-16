@@ -161,9 +161,8 @@ open class OpenAICompatAdapter(
         val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
             ?: throw ProviderHttpException(502, "Provider returned empty choices: $rawJson")
         val msg = choice["message"]?.jsonObject ?: JsonObject(emptyMap())
-        val rawContent = msg["content"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
-        val reasoning = (msg["reasoning_content"] ?: msg["reasoning"])
-            ?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
+        val rawContent = msg["content"].asNullableString()
+        val reasoning = (msg["reasoning_content"] ?: msg["reasoning"]).asNullableString()
         var toolCalls = parseToolCalls(msg["tool_calls"] as? JsonArray)
         var finalContent = rawContent
         if (toolCalls.isEmpty() && req.hasTools()) {
@@ -173,13 +172,13 @@ open class OpenAICompatAdapter(
                 finalContent = null
             }
         }
-        val finishReason = choice["finish_reason"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
+        val finishReason = choice["finish_reason"].asNullableString()
             ?: if (toolCalls.isNotEmpty()) "tool_calls" else "stop"
         val usageObj = root["usage"] as? JsonObject
         val pTok = usageObj?.get("prompt_tokens")?.jsonPrimitive?.intOrNull ?: 0
         val cTok = usageObj?.get("completion_tokens")?.jsonPrimitive?.intOrNull ?: 0
         return UnifiedChatResponse(
-            id = root["id"]?.jsonPrimitive?.content ?: "chatcmpl-${System.currentTimeMillis()}",
+            id = root["id"].asNullableString() ?: "chatcmpl-${System.currentTimeMillis()}",
             model = ctx.canonicalModelId,
             routedPlatform = ctx.platform,
             routedUpstreamModel = ctx.upstreamModelId,
@@ -211,11 +210,10 @@ open class OpenAICompatAdapter(
                 }
                 val first = choices?.firstOrNull()?.jsonObject ?: return@mapNotNull null
                 val delta = first["delta"] as? JsonObject ?: JsonObject(emptyMap())
-                val contentDelta = delta["content"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
-                val reasoningDelta = (delta["reasoning_content"] ?: delta["reasoning"])
-                    ?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
+                val contentDelta = delta["content"].asNullableString()
+                val reasoningDelta = (delta["reasoning_content"] ?: delta["reasoning"]).asNullableString()
                 val toolDeltas = parseToolCallDeltas(delta["tool_calls"] as? JsonArray)
-                val finish = first["finish_reason"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
+                val finish = first["finish_reason"].asNullableString()
                 if (contentDelta == null && reasoningDelta == null && toolDeltas.isEmpty() && finish == null) {
                     null
                 } else {
@@ -230,11 +228,12 @@ open class OpenAICompatAdapter(
     }
 
     override suspend fun validateKey(ctx: ProviderCallContext): KeyValidationStatus {
-        val url = ctx.validateUrlOverride ?: config.validateUrl ?: "${effectiveBaseUrl(ctx)}/models"
-        val req = buildRequest(ctx, url)
         return try {
+            val base = effectiveBaseUrl(ctx)
+            val url = ctx.validateUrlOverride ?: config.validateUrl ?: "$base/models"
+            val req = buildRequest(ctx, url)
             HttpSupport.execute(HttpSupport.clientWithTimeout(client, 15_000L), req)
-            KeyValidationStatus.Valid(effectiveBaseUrl(ctx))
+            KeyValidationStatus.Valid(base)
         } catch (e: ProviderHttpException) {
             when (e.statusCode) {
                 401, 403 -> KeyValidationStatus.Invalid(e.statusCode, e.body.take(180))
@@ -251,7 +250,7 @@ open class OpenAICompatAdapter(
         val (_, pair) = HttpSupport.execute(HttpSupport.clientWithTimeout(client, 15_000L), buildRequest(ctx, url))
         val root = HttpSupport.json.parseToJsonElement(pair.second).jsonObject
         val data = root["data"]?.jsonArray ?: return emptyList()
-        return data.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.content?.trim()?.takeIf { s -> s.isNotEmpty() } }
+        return data.mapNotNull { it.jsonObject["id"].asNullableString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
     }
 
     private fun parseToolCalls(arr: JsonArray?): List<ToolCall> {
@@ -259,9 +258,9 @@ open class OpenAICompatAdapter(
         return arr.mapIndexedNotNull { idx, elem ->
             val obj = elem as? JsonObject ?: return@mapIndexedNotNull null
             val fn = obj["function"] as? JsonObject ?: return@mapIndexedNotNull null
-            val name = fn["name"]?.jsonPrimitive?.content ?: return@mapIndexedNotNull null
-            val args = fn["arguments"]?.jsonPrimitive?.content ?: "{}"
-            val id = obj["id"]?.jsonPrimitive?.content ?: "call_${idx + 1}"
+            val name = fn["name"].asNullableString() ?: return@mapIndexedNotNull null
+            val args = fn["arguments"].asNullableString() ?: "{}"
+            val id = obj["id"].asNullableString() ?: "call_${idx + 1}"
             ToolCall(id = id, function = ToolCallFunction(name, args))
         }
     }
@@ -273,9 +272,9 @@ open class OpenAICompatAdapter(
             val fn = obj["function"] as? JsonObject
             ToolCallDelta(
                 index = obj["index"]?.jsonPrimitive?.intOrNull ?: idx,
-                id = obj["id"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content,
-                name = fn?.get("name")?.takeUnless { it is JsonNull }?.jsonPrimitive?.content,
-                argumentsDelta = fn?.get("arguments")?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
+                id = obj["id"].asNullableString(),
+                name = fn?.get("name").asNullableString(),
+                argumentsDelta = fn?.get("arguments").asNullableString()
             )
         }
     }

@@ -9,6 +9,7 @@ import com.freellmrouter.app.domain.model.Modality
 import com.freellmrouter.app.domain.model.TokenUsage
 import com.freellmrouter.app.domain.model.UnifiedChatRequest
 import com.freellmrouter.app.domain.model.UnifiedChatResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -50,9 +51,10 @@ class FusionOrchestrator(
         }
 
         val drafts = coroutineScope {
+            val estPrompt = (req.messages.sumOf { it.textContent().length } / 4).coerceAtLeast(1)
             panel.map { cand ->
                 async {
-                    if (!ledger.reserveAndRecord(cand.key.id, cand.model, 10, 0)) return@async null
+                    if (!ledger.reserveAndRecord(cand.key.id, cand.model, estPrompt, 0)) return@async null
                     val ctx = ProviderCallContext(
                         platform = cand.model.platform,
                         apiKey = dataSource.decryptKey(cand.key),
@@ -64,7 +66,15 @@ class FusionOrchestrator(
                     try {
                         val r = registry.adapterFor(cand.model.platform).chat(ctx, req.copy(model = cand.model.id, stream = false))
                         cooldowns.recordSuccess(cand.key.id, cand.model.id, r.ttftMs, r.totalMs)
+                        ledger.recordTokensOnly(
+                            cand.key.id,
+                            cand.model,
+                            (r.usage.promptTokens - estPrompt).coerceAtLeast(0),
+                            r.usage.completionTokens
+                        )
                         cand to r
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: ProviderHttpException) {
                         cooldowns.recordFailure(cand.key.id, cand.model.id, e.statusCode, e.retryAfterSec, e.dailyQuotaExhausted)
                         null
@@ -98,8 +108,9 @@ class FusionOrchestrator(
         }
 
         val judgeCand = bestDraft.first
+        val estJudgePrompt = (synthPrompt.length / 4).coerceAtLeast(1)
         val judgeRes = withTimeoutOrNull(budget) {
-            if (!ledger.reserveAndRecord(judgeCand.key.id, judgeCand.model, 20, 0)) return@withTimeoutOrNull null
+            if (!ledger.reserveAndRecord(judgeCand.key.id, judgeCand.model, estJudgePrompt, 0)) return@withTimeoutOrNull null
             val ctx = ProviderCallContext(
                 platform = judgeCand.model.platform,
                 apiKey = dataSource.decryptKey(judgeCand.key),
@@ -109,8 +120,8 @@ class FusionOrchestrator(
                 keyId = judgeCand.key.id,
                 timeoutMs = budget
             )
-            runCatching {
-                registry.adapterFor(judgeCand.model.platform).chat(
+            try {
+                val res = registry.adapterFor(judgeCand.model.platform).chat(
                     ctx,
                     UnifiedChatRequest(
                         model = judgeCand.model.id,
@@ -118,7 +129,18 @@ class FusionOrchestrator(
                         stream = false
                     )
                 )
-            }.getOrNull()
+                ledger.recordTokensOnly(
+                    judgeCand.key.id,
+                    judgeCand.model,
+                    (res.usage.promptTokens - estJudgePrompt).coerceAtLeast(0),
+                    res.usage.completionTokens
+                )
+                res
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
         }
 
         val winner = judgeRes ?: bestDraft.second

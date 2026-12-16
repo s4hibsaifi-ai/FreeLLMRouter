@@ -56,14 +56,14 @@ class AIHordeAdapter(client: OkHttpClient) : OpenAICompatAdapter(
         val root = HttpSupport.json.parseToJsonElement(rawJson).jsonObject
         val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
             ?: throw ProviderHttpException(502, "AI Horde returned empty choices")
-        val content = choice["message"]?.jsonObject?.get("content")?.jsonPrimitive?.content.orEmpty()
+        val content = choice["message"]?.jsonObject?.get("content").asNullableString().orEmpty()
         val usageObj = root["usage"] as? JsonObject
         val promptTok = usageObj?.get("prompt_tokens")?.jsonPrimitive?.intOrNull
             ?: (req.messages.sumOf { it.textContent().length } / 4).coerceAtLeast(1)
         val compTok = usageObj?.get("completion_tokens")?.jsonPrimitive?.intOrNull
             ?: (content.length / 4).coerceAtLeast(1)
         return UnifiedChatResponse(
-            id = root["id"]?.jsonPrimitive?.content ?: "chatcmpl-horde-${System.currentTimeMillis()}",
+            id = root["id"].asNullableString() ?: "chatcmpl-horde-${System.currentTimeMillis()}",
             model = ctx.canonicalModelId,
             routedPlatform = Platform.AIHORDE,
             routedUpstreamModel = ctx.upstreamModelId,

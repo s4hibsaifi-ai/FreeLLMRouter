@@ -4,6 +4,7 @@ import com.freellmrouter.app.data.db.AnalyticsSummary
 import com.freellmrouter.app.data.db.RouterSnapshot
 import com.freellmrouter.app.data.provider.EmbeddingResult
 import com.freellmrouter.app.data.provider.ImageResult
+import com.freellmrouter.app.data.provider.asNullableString
 import com.freellmrouter.app.domain.model.CatalogModel
 import com.freellmrouter.app.domain.model.ChatMessage
 import com.freellmrouter.app.domain.model.ContentPart
@@ -98,8 +99,8 @@ object WireTranslators {
                         parts += ContentPart.TextPart(it)
                     }
                     "image_url", "input_image" -> {
-                        val url = (pObj["image_url"] as? JsonObject)?.get("url")?.jsonPrimitive?.content
-                            ?: pObj["image_url"]?.jsonPrimitive?.content
+                        val url = (pObj["image_url"] as? JsonObject)?.get("url").asNullableString()
+                            ?: pObj["image_url"].asNullableString()
                         if (!url.isNullOrBlank()) parts += ContentPart.ImageUrlPart(url)
                     }
                 }
@@ -340,6 +341,7 @@ object WireTranslators {
                             }
                         }
                     }
+                    outMessages += toolResults
                     if (parts.isNotEmpty() || toolCalls.isNotEmpty()) {
                         outMessages += ChatMessage(
                             role = role,
@@ -348,7 +350,6 @@ object WireTranslators {
                             toolCalls = toolCalls
                         )
                     }
-                    outMessages += toolResults
                 }
                 else -> {}
             }
@@ -416,9 +417,11 @@ object WireTranslators {
             ?.joinToString("\n")?.takeIf { it.isNotBlank() }
             ?.let { outMessages += ChatMessage("system", it) }
 
+        var gemCallSeq = 0
+        val pendingIdsByName = mutableMapOf<String, ArrayDeque<String>>()
         obj["contents"]?.jsonArray?.forEach { elem ->
             val cObj = elem.jsonObject
-            val role = when (cObj["role"]?.jsonPrimitive?.content) {
+            val role = when (cObj["role"].asNullableString()) {
                 "model" -> "assistant"
                 else -> "user"
             }
@@ -427,23 +430,27 @@ object WireTranslators {
             val toolResults = mutableListOf<ChatMessage>()
             cObj["parts"]?.jsonArray?.forEach { pElem ->
                 val p = pElem.jsonObject
-                p["text"]?.jsonPrimitive?.content?.let { parts += ContentPart.TextPart(it) }
+                p["text"].asNullableString()?.let { parts += ContentPart.TextPart(it) }
                 p["inlineData"]?.jsonObject?.let { inline ->
-                    val mime = inline["mimeType"]?.jsonPrimitive?.content ?: "image/png"
-                    val data = inline["data"]?.jsonPrimitive?.content.orEmpty()
+                    val mime = inline["mimeType"].asNullableString() ?: "image/png"
+                    val data = inline["data"].asNullableString().orEmpty()
                     if (data.isNotEmpty()) parts += ContentPart.ImageUrlPart("data:$mime;base64,$data")
                 }
                 p["functionCall"]?.jsonObject?.let { fc ->
-                    val name = fc["name"]?.jsonPrimitive?.content ?: "tool"
+                    val name = fc["name"].asNullableString() ?: "tool"
                     val args = fc["args"]?.toString() ?: "{}"
-                    toolCalls += ToolCall("call_gem_${toolCalls.size + 1}", function = ToolCallFunction(name, args))
+                    val id = "call_gem_${++gemCallSeq}"
+                    pendingIdsByName.getOrPut(name) { ArrayDeque() }.addLast(id)
+                    toolCalls += ToolCall(id, function = ToolCallFunction(name, args))
                 }
                 p["functionResponse"]?.jsonObject?.let { fr ->
-                    val name = fr["name"]?.jsonPrimitive?.content ?: "tool"
+                    val name = fr["name"].asNullableString() ?: "tool"
                     val resp = fr["response"]?.toString() ?: "{}"
-                    toolResults += ChatMessage(role = "tool", name = name, toolCallId = "call_gem_resp", content = resp)
+                    val id = pendingIdsByName[name]?.removeFirstOrNull() ?: "call_gem_${++gemCallSeq}"
+                    toolResults += ChatMessage(role = "tool", name = name, toolCallId = id, content = resp)
                 }
             }
+            outMessages += toolResults
             if (parts.isNotEmpty() || toolCalls.isNotEmpty()) {
                 outMessages += ChatMessage(
                     role = role,
@@ -452,7 +459,6 @@ object WireTranslators {
                     toolCalls = toolCalls
                 )
             }
-            outMessages += toolResults
         }
 
         val tools = mutableListOf<ToolDefinition>()

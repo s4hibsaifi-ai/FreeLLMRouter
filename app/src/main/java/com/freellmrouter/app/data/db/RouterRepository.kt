@@ -155,9 +155,7 @@ class RouterRepository(
         baseUrl: String? = null
     ): Long {
         val cleanedKey = rawApiKey.trim()
-        if (cleanedKey.isNotEmpty() || !platform.keylessSupported) {
-            KeyValidator.validatePrintableAsciiKey(cleanedKey)?.let { throw IllegalArgumentException(it) }
-        }
+        KeyValidator.validateKeyForPlatform(platform, cleanedKey)?.let { throw IllegalArgumentException(it) }
         if (platform == Platform.CUSTOM) {
             val url = baseUrl?.trim().orEmpty()
             KeyValidator.validateCustomBaseUrl(url)?.let { throw IllegalArgumentException(it) }
@@ -185,6 +183,12 @@ class RouterRepository(
             put("status", status.id)
             put("last_checked_at", System.currentTimeMillis())
             if (error == null) putNull("last_error") else put("last_error", error.take(300))
+        }, "id = ?", arrayOf(keyId.toString()))
+    }
+
+    fun updateKeyBaseUrl(keyId: Long, baseUrl: String?) {
+        db.update("keys", ContentValues().apply {
+            if (baseUrl.isNullOrBlank()) putNull("base_url") else put("base_url", baseUrl.trim())
         }, "id = ?", arrayOf(keyId.toString()))
     }
 

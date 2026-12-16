@@ -110,6 +110,14 @@ object TokenHasher {
 }
 
 object KeyValidator {
+    fun validateKeyForPlatform(platform: com.freellmrouter.app.domain.model.Platform, key: String): String? {
+        val trimmed = key.trim()
+        if (trimmed.isEmpty() && (platform.keylessSupported || platform == com.freellmrouter.app.domain.model.Platform.CUSTOM)) {
+            return null
+        }
+        return validatePrintableAsciiKey(trimmed)
+    }
+
     fun validatePrintableAsciiKey(key: String): String? {
         val trimmed = key.trim()
         if (trimmed.isEmpty()) return "API key cannot be empty."

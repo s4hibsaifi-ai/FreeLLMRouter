@@ -83,6 +83,11 @@ object ClientPairingHelper {
         )
 }
 
+object PortValidator {
+    fun parseValidPort(raw: String): Int? =
+        raw.trim().toIntOrNull()?.takeIf { it in 1024..65535 }
+}
+
 object QrEncoder {
     fun encodeMatrix(payload: String, sizePx: Int = 256): BitMatrix =
         QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, sizePx, sizePx)

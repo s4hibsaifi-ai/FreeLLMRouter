@@ -32,6 +32,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,7 @@ import com.freellmrouter.app.ui.AppViewModel
 import com.freellmrouter.app.ui.UiState
 import com.freellmrouter.app.ui.components.ClientPairingHelper
 import com.freellmrouter.app.ui.components.CodeBlockCard
+import com.freellmrouter.app.ui.components.PortValidator
 import com.freellmrouter.app.ui.components.QrCodePreview
 import com.freellmrouter.app.ui.components.copyPlainText
 
@@ -57,7 +59,12 @@ fun ServerScreen(ui: UiState, vm: AppViewModel) {
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         vm.startServer()
     }
-    var portInput by remember(ui.port) { mutableStateOf(ui.port.toString()) }
+    var portInput by remember { mutableStateOf(ui.port.toString()) }
+    LaunchedEffect(ui.port) {
+        if (PortValidator.parseValidPort(portInput) != ui.port) {
+            portInput = ui.port.toString()
+        }
+    }
     var showTokenDialog by remember { mutableStateOf(false) }
     var newTokenLabel by remember { mutableStateOf("") }
 
@@ -154,13 +161,16 @@ fun ServerScreen(ui: UiState, vm: AppViewModel) {
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val validPort = PortValidator.parseValidPort(portInput) != null
                         OutlinedTextField(
                             value = portInput,
                             onValueChange = {
-                                portInput = it.filter { ch -> ch.isDigit() }
-                                vm.setPort(portInput)
+                                val digits = it.filter { ch -> ch.isDigit() }
+                                portInput = digits
+                                vm.setPort(digits)
                             },
-                            label = { Text("Port") },
+                            label = { Text(if (validPort) "Port" else "Port (1024-65535)") },
+                            isError = !validPort,
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )

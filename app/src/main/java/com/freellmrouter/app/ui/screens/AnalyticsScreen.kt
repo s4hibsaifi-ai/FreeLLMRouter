@@ -92,6 +92,10 @@ fun AnalyticsScreen(ui: UiState, vm: AppViewModel) {
                         Text("Only list ready models on /v1/models", style = MaterialTheme.typography.bodyMedium)
                         Switch(checked = ui.readyModelsOnly, onCheckedChange = vm::setReadyOnlyDefault)
                     }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Local Android TTS fallback (/v1/audio/speech)", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = ui.localTtsFallback, onCheckedChange = vm::setLocalTtsFallback)
+                    }
 
                     Text("Theme", style = MaterialTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

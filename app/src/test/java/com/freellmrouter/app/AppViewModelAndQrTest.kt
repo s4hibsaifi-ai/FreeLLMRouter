@@ -3,6 +3,7 @@ package com.freellmrouter.app
 import com.freellmrouter.app.data.db.RouterRepository
 import com.freellmrouter.app.data.db.StoredChatMessage
 import com.freellmrouter.app.ui.components.ClientPairingHelper
+import com.freellmrouter.app.ui.components.PortValidator
 import com.freellmrouter.app.ui.components.QrEncoder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -60,5 +61,15 @@ class AppViewModelAndQrTest {
         val js = RouterRepository.exportChatJson(msgs)
         assertTrue(js.contains("\"role\": \"assistant\""))
         assertTrue(js.contains("kilo/kilo-auto/free"))
+    }
+
+    @Test
+    fun portValidator_doesNotClampIntermediateEditsTo1024() {
+        assertEquals(null, PortValidator.parseValidPort(""))
+        assertEquals(null, PortValidator.parseValidPort("3"))
+        assertEquals(null, PortValidator.parseValidPort("300"))
+        assertEquals(null, PortValidator.parseValidPort("70000"))
+        assertEquals(3001, PortValidator.parseValidPort("3001"))
+        assertEquals(8080, PortValidator.parseValidPort("8080"))
     }
 }

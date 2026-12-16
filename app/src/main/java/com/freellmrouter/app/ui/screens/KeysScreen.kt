@@ -117,7 +117,7 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Platform.entries.filter { !it.keylessSupported || it == Platform.AIHORDE }.forEach { p ->
+                        Platform.entries.forEach { p ->
                             FilterChip(
                                 selected = selectedPlatform == p,
                                 onClick = { selectedPlatform = p },
@@ -127,6 +127,8 @@ fun KeysScreen(ui: UiState, vm: AppViewModel) {
                     }
                     if (selectedPlatform == Platform.CLOUDFLARE) {
                         Text("Format: account_id:api_token", style = MaterialTheme.typography.labelSmall)
+                    } else if (selectedPlatform == Platform.CUSTOM) {
+                        Text("Leave API Key blank for keyless local servers (e.g. Ollama).", style = MaterialTheme.typography.labelSmall)
                     }
                     OutlinedTextField(
                         value = keyLabel,

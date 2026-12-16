@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.freellmrouter.app.domain.model.ExecutionStatus
+import com.freellmrouter.app.domain.model.Modality
 import com.freellmrouter.app.ui.AppViewModel
 import com.freellmrouter.app.ui.UiState
 
@@ -43,6 +44,7 @@ fun ModelsScreen(ui: UiState, vm: AppViewModel) {
     var showImportJson by remember { mutableStateOf(false) }
     var importJsonText by remember { mutableStateOf("") }
     var showChainEditor by remember { mutableStateOf(false) }
+    var editingAliasPattern by remember { mutableStateOf<String?>(null) }
 
     val filteredModels = remember(ui.models, ui.modelStatuses, searchQuery, filterChip) {
         ui.models.filter { m ->
@@ -101,11 +103,29 @@ fun ModelsScreen(ui: UiState, vm: AppViewModel) {
 
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Aliases & Embeddings Default", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text("claude-* -> ${ui.aliases["claude-*"] ?: "auto"}", style = MaterialTheme.typography.bodySmall)
-                    Text("gemini-* -> ${ui.aliases["gemini-*"] ?: "auto"}", style = MaterialTheme.typography.bodySmall)
-                    Text("embedding auto -> ${ui.aliases["embedding_default"] ?: "Qwen3-Embedding-8B"}", style = MaterialTheme.typography.bodySmall)
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Aliases, Embeddings & Fusion", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { editingAliasPattern = "claude-*" }) {
+                            Text("claude-* -> ${ui.aliases["claude-*"] ?: "auto"}")
+                        }
+                        OutlinedButton(onClick = { editingAliasPattern = "gemini-*" }) {
+                            Text("gemini-* -> ${ui.aliases["gemini-*"] ?: "auto"}")
+                        }
+                        OutlinedButton(onClick = { editingAliasPattern = "embedding_default" }) {
+                            Text("embed auto -> ${ui.aliases["embedding_default"] ?: "Qwen3-Embedding-8B"}")
+                        }
+                    }
+                    Text("Fusion Panel Size (${ui.fusionPanelSize} models)", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(2, 3, 4, 5).forEach { sz ->
+                            FilterChip(
+                                selected = ui.fusionPanelSize == sz,
+                                onClick = { vm.setFusionConfig(sz, ui.fusionJudgeBudgetMs) },
+                                label = { Text("$sz") }
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { showImportJson = true }) { Text("Import Catalog JSON") }
                         val firstSyncKey = ui.keys.firstOrNull { it.enabled && it.platform.keylessSupported }
@@ -242,6 +262,31 @@ fun ModelsScreen(ui: UiState, vm: AppViewModel) {
                 }
             },
             confirmButton = { TextButton(onClick = { showChainEditor = false }) { Text("Done") } }
+        )
+    }
+
+    editingAliasPattern?.let { pattern ->
+        val options = if (pattern == "embedding_default") {
+            ui.models.filter { it.modality == Modality.EMBEDDING }
+                .mapNotNull { it.embeddingFamily ?: it.id }.distinct()
+        } else {
+            listOf("auto", "auto:smart", "auto:fast") +
+                ui.models.filter { it.enabled && it.modality == Modality.CHAT }.map { it.id }
+        }
+        AlertDialog(
+            onDismissRequest = { editingAliasPattern = null },
+            title = { Text("Select target for $pattern") },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(options) { target ->
+                        TextButton(onClick = {
+                            vm.setAlias(pattern, target)
+                            editingAliasPattern = null
+                        }) { Text(target) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { editingAliasPattern = null }) { Text("Close") } }
         )
     }
 }

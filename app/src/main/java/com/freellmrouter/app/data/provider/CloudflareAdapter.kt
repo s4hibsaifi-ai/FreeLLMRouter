@@ -6,7 +6,8 @@ import com.freellmrouter.app.domain.model.UnifiedChatRequest
 import com.freellmrouter.app.domain.model.UnifiedChatResponse
 import com.freellmrouter.app.domain.model.UnifiedStreamEvent
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -82,11 +83,11 @@ class CloudflareAdapter(
         return super.chat(ctx.copy(timeoutMs = timeout), req)
     }
 
-    override fun chatStream(ctx: ProviderCallContext, req: UnifiedChatRequest): Flow<UnifiedStreamEvent> {
+    override fun chatStream(ctx: ProviderCallContext, req: UnifiedChatRequest): Flow<UnifiedStreamEvent> = flow {
         val (accountId, _) = parseCredentials(ctx.apiKey)
         val chars = req.messages.sumOf { it.textContent().length }
         checkAndChargeNeurons(accountId, chars)
         val timeout = if (ctx.upstreamModelId.contains("glm-4.7-flash")) 200_000L else ctx.timeoutMs
-        return super.chatStream(ctx.copy(timeoutMs = timeout), req).onEach { }
+        emitAll(super.chatStream(ctx.copy(timeoutMs = timeout), req))
     }
 }

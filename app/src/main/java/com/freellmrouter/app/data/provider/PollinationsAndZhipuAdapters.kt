@@ -1,6 +1,12 @@
 package com.freellmrouter.app.data.provider
 
 import com.freellmrouter.app.domain.model.Platform
+import com.freellmrouter.app.domain.model.UnifiedChatRequest
+import com.freellmrouter.app.domain.model.UnifiedChatResponse
+import com.freellmrouter.app.domain.model.UnifiedStreamEvent
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -41,15 +47,46 @@ class PollinationsAdapter(
 
 class ZhipuAdapter(
     client: OkHttpClient,
+    primaryBaseUrlOverride: String? = null,
     private val fallbackBaseUrlOverride: String? = null
 ) : OpenAICompatAdapter(
     client,
     OpenAICompatConfig(
         platform = Platform.ZHIPU,
-        baseUrl = Platform.ZHIPU.defaultBaseUrl,
+        baseUrl = primaryBaseUrlOverride ?: Platform.ZHIPU.defaultBaseUrl,
         defaultTimeoutMs = 60_000L
     )
 ) {
+    override suspend fun chat(ctx: ProviderCallContext, req: UnifiedChatRequest): UnifiedChatResponse {
+        return try {
+            super.chat(ctx, req)
+        } catch (e: ProviderHttpException) {
+            if (e.statusCode == 401 && ctx.baseUrlOverride == null) {
+                val globalHost = fallbackBaseUrlOverride ?: GLOBAL_ZAI_BASE_URL
+                super.chat(ctx.copy(baseUrlOverride = globalHost), req)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    override fun chatStream(ctx: ProviderCallContext, req: UnifiedChatRequest): Flow<UnifiedStreamEvent> = flow {
+        var emittedAny = false
+        try {
+            super.chatStream(ctx, req).collect { ev ->
+                emittedAny = true
+                emit(ev)
+            }
+        } catch (e: ProviderHttpException) {
+            if (!emittedAny && e.statusCode == 401 && ctx.baseUrlOverride == null) {
+                val globalHost = fallbackBaseUrlOverride ?: GLOBAL_ZAI_BASE_URL
+                emitAll(super.chatStream(ctx.copy(baseUrlOverride = globalHost), req))
+            } else {
+                throw e
+            }
+        }
+    }
+
     override suspend fun validateKey(ctx: ProviderCallContext): KeyValidationStatus {
         val primary = super.validateKey(ctx)
         if (primary is KeyValidationStatus.Valid) return primary
