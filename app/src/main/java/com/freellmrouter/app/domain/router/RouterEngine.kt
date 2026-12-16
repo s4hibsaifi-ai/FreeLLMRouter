@@ -256,6 +256,7 @@ class RouterEngine(
             }
 
             for (cand in candidates) {
+                if (cooldowns.isKeyCoolingDown(cand.key.id)) continue
                 val estTokens = (compressedReq.messages.sumOf { it.textContent().length } / 4).coerceAtLeast(1)
                 if (!ledger.reserveAndRecord(cand.key.id, cand.model, estTokens, 0)) continue
 
@@ -366,6 +367,7 @@ class RouterEngine(
             }
 
             for (cand in candidates) {
+                if (cooldowns.isKeyCoolingDown(cand.key.id)) continue
                 val estTokens = (streamReq.messages.sumOf { it.textContent().length } / 4).coerceAtLeast(1)
                 if (!ledger.reserveAndRecord(cand.key.id, cand.model, estTokens, 0)) continue
 

@@ -41,6 +41,11 @@ class CooldownManager(
         rec.expiresAt > clock()
     }
 
+    fun isKeyCoolingDown(keyId: Long): Boolean = isCoolingDown(keyId, KEY_WIDE_MODEL)
+
+    fun keyCooldownRemainingMs(keyId: Long, nowMs: Long = clock()): Long =
+        remainingMs(keyId, KEY_WIDE_MODEL, nowMs)
+
     fun remainingMs(keyId: Long, modelId: String, nowMs: Long = clock()): Long = synchronized(lock) {
         val rec = records[key(keyId, modelId)] ?: return 0L
         (rec.expiresAt - nowMs).coerceAtLeast(0L)
@@ -69,9 +74,24 @@ class CooldownManager(
         }
         val retryMs = (retryAfterSec ?: 0L).coerceAtLeast(0L) * 1000L
         val cooldownMs = maxOf(baseMs, retryMs).coerceAtMost(24 * 60 * 60_000L)
+        upsertFailureRecordLocked(keyId, modelId, cooldownMs, failures, now)
+        if (httpStatus == 402 || httpStatus == 401 || httpStatus == 403) {
+            upsertFailureRecordLocked(keyId, KEY_WIDE_MODEL, cooldownMs, failures, now)
+        }
+    }
+
+    private fun upsertFailureRecordLocked(
+        keyId: Long,
+        targetModelId: String,
+        cooldownMs: Long,
+        failures: Int,
+        now: Long
+    ) {
+        val k = key(keyId, targetModelId)
+        val cur = records[k]
         val updated = CooldownRecord(
             keyId = keyId,
-            modelId = modelId,
+            modelId = targetModelId,
             expiresAt = now + cooldownMs,
             consecutiveFailures = failures,
             ewmaTtftMs = cur?.ewmaTtftMs ?: 800.0,
@@ -103,5 +123,16 @@ class CooldownManager(
         )
         records[k] = updated
         store.upsert(updated)
+        records[key(keyId, KEY_WIDE_MODEL)]?.let { keyRec ->
+            if (keyRec.expiresAt > 0L) {
+                val cleared = keyRec.copy(expiresAt = 0L, consecutiveFailures = 0)
+                records[key(keyId, KEY_WIDE_MODEL)] = cleared
+                store.upsert(cleared)
+            }
+        }
+    }
+
+    companion object {
+        const val KEY_WIDE_MODEL = "__key__"
     }
 }

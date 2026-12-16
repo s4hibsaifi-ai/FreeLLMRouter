@@ -11,6 +11,7 @@ import com.freellmrouter.app.domain.model.QuotaFormatter
 import com.freellmrouter.app.domain.model.RoutingStrategy
 import com.freellmrouter.app.domain.router.CandidateSelector
 import com.freellmrouter.app.domain.router.CooldownManager
+import com.freellmrouter.app.domain.router.InMemoryCooldownStore
 import com.freellmrouter.app.domain.router.InMemoryLedgerStore
 import com.freellmrouter.app.domain.router.RateLedger
 import com.freellmrouter.app.domain.router.RouteRequest
@@ -290,5 +291,59 @@ class RouterSelectionTest {
         assertEquals("2K", QuotaFormatter.formatCount(2000))
         assertEquals("14.4K", QuotaFormatter.formatCount(14_400))
         assertEquals("1.5M", QuotaFormatter.formatCount(1_500_000))
+    }
+
+    @Test
+    fun candidateSelector_diversifiesProvidersAcrossPoolAndApplies402KeyWideCooldown() {
+        val now = 1_700_000_000_000L
+        val ledger = RateLedger({ now }, InMemoryLedgerStore())
+        val cooldowns = CooldownManager({ now }, InMemoryCooldownStore())
+        val selector = CandidateSelector(ledger, cooldowns, StickySessionStore({ now }))
+
+        // 25 high-tier Mistral models + 1 tier-6 Kilo model: diversity must keep Kilo in candidate list
+        val mistralModels = (1..25).map { i ->
+            chatModel("mistral/m$i", Platform.MISTRAL, tier = 9, rpm = 60, rpd = 10_000)
+        }
+        val kilo = chatModel("kilo-auto/free", Platform.KILO, tier = 6, rpm = 15, rpd = 2000)
+        val snap = RouterSnapshot(
+            models = mistralModels + kilo,
+            keys = listOf(key(1L, Platform.MISTRAL, false), key(2L, Platform.KILO, true)),
+            profiles = emptyMap(),
+            activeProfile = "default",
+            aliases = emptyMap(),
+            settings = mapOf("routing_strategy" to "balanced")
+        )
+
+        val initial = selector.selectCandidates(RouteRequest("auto"), snap) as SelectionResult.Success
+        assertTrue("Provider diversity must keep Kilo within MAX_CANDIDATES", initial.candidates.any { it.model.id == "kilo-auto/free" })
+
+        // HTTP 402 on one Mistral model must cool down the entire Mistral key (not Google per-model 429)
+        cooldowns.recordFailure(keyId = 1L, modelId = "mistral/m1", httpStatus = 402)
+        assertTrue(cooldowns.isKeyCoolingDown(1L))
+        val after402 = selector.selectCandidates(RouteRequest("auto"), snap) as SelectionResult.Success
+        assertEquals(listOf("kilo-auto/free"), after402.candidates.map { it.model.id })
+    }
+
+    @Test
+    fun candidateSelector_prefersFullQuotaHeadroomOverNearlyExhaustedModel() {
+        val now = 1_700_000_000_000L
+        val ledger = RateLedger({ now }, InMemoryLedgerStore())
+        val cooldowns = CooldownManager({ now }, InMemoryCooldownStore())
+        val selector = CandidateSelector(ledger, cooldowns, StickySessionStore({ now }))
+
+        val nearlyEmpty = chatModel("groq/a", Platform.GROQ, tier = 8, rpm = 10, rpd = 10)
+        val freshPool = chatModel("cerebras/b", Platform.CEREBRAS, tier = 8, rpm = 10, rpd = 1000)
+        repeat(9) { ledger.reserveAndRecord(1L, nearlyEmpty) }
+
+        val snap = RouterSnapshot(
+            models = listOf(nearlyEmpty, freshPool),
+            keys = listOf(key(1L, Platform.GROQ, false), key(2L, Platform.CEREBRAS, false)),
+            profiles = emptyMap(),
+            activeProfile = "default",
+            aliases = emptyMap(),
+            settings = mapOf("routing_strategy" to "balanced")
+        )
+        val selected = (selector.selectCandidates(RouteRequest("auto"), snap) as SelectionResult.Success).candidates
+        assertEquals("cerebras/b", selected.first().model.id)
     }
 }

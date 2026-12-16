@@ -803,4 +803,42 @@ class GatewayServerTest {
             .filterIsInstance<UnifiedStreamEvent.Delta>().mapNotNull { it.contentDelta }.joinToString("")
         assertEquals("Live reconnect ok", text)
     }
+
+    @Test
+    fun routerEngine_switchesImmediatelyToBestAvailableModelWhenProviderReturns402WithManySyncedModels() = runBlocking {
+        val mistralUrl = mockUpstream.url("/m/v1").toString()
+        val kiloUrl = mockUpstream.url("/k/v1").toString()
+        val mistralModels = (1..22).map { i ->
+            CatalogModel("mistral/m$i", Platform.MISTRAL, "m$i", "Mistral $i", intelligenceTier = 9)
+        }
+        val kiloModel = CatalogModel("kilo-auto/free", Platform.KILO, "kilo-auto/free", "Kilo Free", intelligenceTier = 7, isKeyless = true)
+        val snap = baseSnapshot().copy(
+            models = mistralModels + kiloModel,
+            keys = listOf(
+                KeyRecord(1L, Platform.MISTRAL, "Mistral", "enc", "1111", baseUrl = mistralUrl, status = KeyStatus.HEALTHY),
+                KeyRecord(2L, Platform.KILO, "Kilo", "", "free", baseUrl = kiloUrl, status = KeyStatus.HEALTHY, isKeylessSentinel = true)
+            ),
+            profiles = mapOf("default" to mistralModels.map { it.id } + "kilo-auto/free"),
+            settings = mapOf("routing_strategy" to "balanced", "reconnect_wait_sec" to "0")
+        )
+        val (_, engine, _) = buildGateway(snap)
+
+        mockUpstream.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return if (request.path.orEmpty().startsWith("/m/")) {
+                    MockResponse().setResponseCode(402).setBody("""{"message":"Quota exceeded / Payment required"}""")
+                } else {
+                    MockResponse().setBody("""{"id":"k1","choices":[{"message":{"role":"assistant","content":"Switched cleanly to Kilo"}}]}""")
+                }
+            }
+        }
+
+        val out = engine.executeChat(UnifiedChatRequest("mistral/m1", listOf(ChatMessage("user", "hi"))), RequestMeta("/v1/chat/completions"))
+        assertTrue("Expected automatic failover to Kilo, got $out", out is ChatOutcome.Success)
+        val resp = (out as ChatOutcome.Success).response
+        assertEquals(Platform.KILO, resp.routedPlatform)
+        assertEquals("Switched cleanly to Kilo", resp.content)
+        // Only ONE Mistral request should have fired before key-wide 402 skip moved straight to Kilo
+        assertEquals(2, mockUpstream.requestCount)
+    }
 }

@@ -255,6 +255,7 @@ open class OpenAICompatAdapter(
         } catch (e: ProviderHttpException) {
             when (e.statusCode) {
                 401, 403 -> KeyValidationStatus.Invalid(e.statusCode, e.body.take(180))
+                402 -> KeyValidationStatus.RateLimited("HTTP 402 Payment / Quota required")
                 429 -> KeyValidationStatus.RateLimited(e.body.take(180))
                 else -> KeyValidationStatus.Inconclusive("HTTP ${e.statusCode}")
             }

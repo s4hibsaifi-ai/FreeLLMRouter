@@ -97,6 +97,20 @@ class RateLedger(
         if (!minExhausted) 0L else ((60_000L - (nowMs % 60_000L)) + 250L)
     }
 
+    /** Fraction of quota remaining (0.0..1.0) across configured rate/token caps for routing headroom bias. */
+    fun headroomRatio(keyId: Long, model: CatalogModel, nowMs: Long = clock()): Double = synchronized(lock) {
+        val minEntry = entries[cacheKey(keyId, model.id, WIN_RPM, minuteBucketKey(nowMs))]
+        val rpmUsed = minEntry?.requestCount ?: 0
+        val tpmUsed = minEntry?.tokenCount ?: 0
+        val (rpdUsed, tpdUsed) = dailyTotals(keyId, model, nowMs)
+        val ratios = mutableListOf<Double>()
+        model.rpmLimit?.takeIf { it > 0 }?.let { ratios += (1.0 - rpmUsed.toDouble() / it).coerceIn(0.0, 1.0) }
+        model.rpdLimit?.takeIf { it > 0 }?.let { ratios += (1.0 - rpdUsed.toDouble() / it).coerceIn(0.0, 1.0) }
+        model.tpmLimit?.takeIf { it > 0 }?.let { ratios += (1.0 - tpmUsed.toDouble() / it).coerceIn(0.0, 1.0) }
+        model.tpdLimit?.takeIf { it > 0 }?.let { ratios += (1.0 - tpdUsed.toDouble() / it).coerceIn(0.0, 1.0) }
+        ratios.minOrNull() ?: 0.85
+    }
+
     private fun canAcceptLocked(keyId: Long, model: CatalogModel, estimatedTokens: Int, nowMs: Long): Boolean {
         val minEntry = entries[cacheKey(keyId, model.id, WIN_RPM, minuteBucketKey(nowMs))]
         val rpmUsed = minEntry?.requestCount ?: 0

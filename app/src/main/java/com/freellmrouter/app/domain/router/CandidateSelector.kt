@@ -70,7 +70,9 @@ class CandidateSelector(
         val matchingKeys = eligibleKeysForModel(model, snapshot.keys)
         if (matchingKeys.isEmpty()) return ExecutionStatus.NEEDS_KEY
         val hasReady = matchingKeys.any { key ->
-            !cooldowns.isCoolingDown(key.id, model.id) && ledger.canAccept(key.id, model)
+            !cooldowns.isCoolingDown(key.id, model.id) &&
+                !cooldowns.isKeyCoolingDown(key.id) &&
+                ledger.canAccept(key.id, model)
         }
         return if (hasReady) ExecutionStatus.READY else ExecutionStatus.EXHAUSTED
     }
@@ -213,7 +215,9 @@ class CandidateSelector(
 
         val isAuto = trimmed.equals("auto", ignoreCase = true) || trimmed.lowercase().startsWith("auto:")
         val ordered = if (isAuto) {
-            rankPool(readyPool, strategy, chainOrder, request, stickySessionModel(request))
+            val ranked = rankPool(readyPool, strategy, chainOrder, request, stickySessionModel(request))
+            if (strategy == RoutingStrategy.ACTIVE_CHAIN) ensureProviderCoverage(ranked, MAX_CANDIDATES)
+            else interleaveByKey(ranked)
         } else {
             val tier1 = readyPool.filter { matchesModelId(it.model, trimmed) }
             val pinnedGroups = tier1.mapNotNull { it.model.unifiedGroup }.toSet()
@@ -224,17 +228,59 @@ class CandidateSelector(
                 }
             val tier2 = if (pinnedGroups.isEmpty()) emptyList()
             else readyPool.filter { it !in tier1 && it.model.unifiedGroup in pinnedGroups }
-            val tier3 = rankPool(
-                readyPool.filter { it !in tier1 && it !in tier2 },
-                strategy,
-                chainOrder,
-                request,
-                null
+            val tier3 = interleaveByKey(
+                rankPool(
+                    readyPool.filter { it !in tier1 && it !in tier2 },
+                    strategy,
+                    chainOrder,
+                    request,
+                    null
+                )
             )
-            tier1 + tier2 + tier3
+            ensureProviderCoverage(tier1 + tier2 + tier3, MAX_CANDIDATES)
         }
 
         return SelectionResult.Success(ordered.take(MAX_CANDIDATES), strategy)
+    }
+
+    /** Round-robins across active keys while keeping score order within each key so one provider never crowds out others. */
+    private fun interleaveByKey(ranked: List<RouteCandidate>): List<RouteCandidate> {
+        if (ranked.size <= 1) return ranked
+        val queues = LinkedHashMap<Long, ArrayDeque<RouteCandidate>>()
+        ranked.forEach { cand -> queues.getOrPut(cand.key.id) { ArrayDeque() }.addLast(cand) }
+        val out = ArrayList<RouteCandidate>(ranked.size)
+        while (queues.isNotEmpty()) {
+            val iter = queues.entries.iterator()
+            while (iter.hasNext()) {
+                val (_, q) = iter.next()
+                out += q.removeFirst()
+                if (q.isEmpty()) iter.remove()
+            }
+        }
+        return out
+    }
+
+    /** Guarantees at least one top candidate per distinct ready key fits inside the attempt cap. */
+    private fun ensureProviderCoverage(ordered: List<RouteCandidate>, limit: Int): List<RouteCandidate> {
+        if (ordered.size <= limit) return ordered
+        val head = ordered.take(limit).toMutableList()
+        val coveredKeys = head.mapTo(mutableSetOf()) { it.key.id }
+        val missingReps = ordered.drop(limit).filter { cand ->
+            coveredKeys.add(cand.key.id)
+        }
+        if (missingReps.isEmpty()) return head
+        val seenKeys = mutableSetOf<Long>()
+        var replaceIdx = head.lastIndex
+        missingReps.forEach { rep ->
+            while (replaceIdx >= 0 && seenKeys.add(head[replaceIdx].key.id)) {
+                replaceIdx--
+            }
+            if (replaceIdx >= 0) {
+                head[replaceIdx] = rep
+                replaceIdx--
+            }
+        }
+        return head
     }
 
     private fun selectEmbeddings(request: RouteRequest, snapshot: RouterSnapshot): SelectionResult {
@@ -322,7 +368,10 @@ class CandidateSelector(
         for (model in pool) {
             for (key in eligibleKeysForModel(model, snapshot.keys)) {
                 val ledgerWait = ledger.nextRecoveryMs(key.id, model, nowMs = nowMs) ?: continue
-                val coolWait = cooldowns.remainingMs(key.id, model.id, nowMs)
+                val coolWait = maxOf(
+                    cooldowns.remainingMs(key.id, model.id, nowMs),
+                    cooldowns.keyCooldownRemainingMs(key.id, nowMs)
+                )
                 val wait = maxOf(coolWait, ledgerWait)
                 if (wait in 1..maxWaitMs && (bestWait == null || wait < bestWait)) {
                     bestWait = wait
@@ -336,7 +385,10 @@ class CandidateSelector(
         val out = mutableListOf<RouteCandidate>()
         for (model in models) {
             for (key in eligibleKeysForModel(model, keys)) {
-                if (!cooldowns.isCoolingDown(key.id, model.id) && ledger.canAccept(key.id, model)) {
+                if (!cooldowns.isCoolingDown(key.id, model.id) &&
+                    !cooldowns.isKeyCoolingDown(key.id) &&
+                    ledger.canAccept(key.id, model)
+                ) {
                     out += RouteCandidate(model, key)
                 }
             }
@@ -372,16 +424,17 @@ class CandidateSelector(
                 "chat" -> 0.85
                 else -> 1.0
             }
+            val headroomBonus = ledger.headroomRatio(cand.key.id, cand.model) * 20.0
 
             val base = when (strategy) {
                 RoutingStrategy.ACTIVE_CHAIN -> {
                     val idx = chainOrder[cand.model.id] ?: 10_000
                     1000.0 - idx.toDouble()
                 }
-                RoutingStrategy.SMART -> (intelScore * 3.0 * taskBias) + reliability * 15.0 + speedScore * 0.5
-                RoutingStrategy.FAST -> speedScore * 3.0 + reliability * 15.0 + intelScore * 0.5
-                RoutingStrategy.RELIABLE -> reliability * 50.0 + speedScore + intelScore
-                RoutingStrategy.BALANCED, RoutingStrategy.CHEAP -> reliability * 25.0 + (intelScore * taskBias) + speedScore
+                RoutingStrategy.SMART -> (intelScore * 3.0 * taskBias) + reliability * 15.0 + speedScore * 0.5 + headroomBonus * 0.4
+                RoutingStrategy.FAST -> speedScore * 3.0 + reliability * 15.0 + intelScore * 0.5 + headroomBonus * 0.4
+                RoutingStrategy.RELIABLE -> reliability * 50.0 + speedScore + intelScore + headroomBonus * 0.6
+                RoutingStrategy.BALANCED, RoutingStrategy.CHEAP -> reliability * 25.0 + (intelScore * taskBias) + speedScore + headroomBonus
             }
             stickyBonus + toolBonus + base
         }

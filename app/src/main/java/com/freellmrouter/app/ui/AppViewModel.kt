@@ -527,6 +527,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             is StreamOpenOutcome.Ready -> {
                 val sb = StringBuilder()
+                var hadStreamError = false
                 open.session.events.collect { ev ->
                     when (ev) {
                         is UnifiedStreamEvent.Delta -> {
@@ -535,12 +536,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 _ui.update { st -> st.copy(streamingBuffer = sb.toString()) }
                             }
                         }
-                        is UnifiedStreamEvent.Error -> showBanner(ev.message, isError = true)
+                        is UnifiedStreamEvent.Error -> {
+                            hadStreamError = true
+                            showBanner(ev.message, isError = true)
+                        }
                         else -> {}
                     }
                 }
                 val elapsed = System.currentTimeMillis() - start
                 val finalText = sb.toString().ifBlank { "(empty response)" }
+                if (finalText == "(empty response)") {
+                    hadStreamError = true
+                }
                 repo.appendMessage(
                     StoredChatMessage(
                         conversationId = convoId,
@@ -550,7 +557,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         latencyMs = elapsed
                     )
                 )
-                _ui.update { it.copy(isStreaming = false, streamingBuffer = "") }
+                val isAutoMode = modelId == "auto" || modelId.lowercase().startsWith("auto:") || modelId.equals("fusion", ignoreCase = true)
+                val selectedObj = _ui.value.models.firstOrNull { it.id.equals(modelId, ignoreCase = true) }
+                val expectedRoute = selectedObj?.let { "${it.platform.id}/${it.upstreamModelId}" }
+                if (!hadStreamError && !isAutoMode && expectedRoute != null && !open.session.routedVia.equals(expectedRoute, ignoreCase = true)) {
+                    val fallbackId = _ui.value.models.firstOrNull {
+                        "${it.platform.id}/${it.upstreamModelId}".equals(open.session.routedVia, ignoreCase = true)
+                    }?.id ?: "auto"
+                    _ui.update { it.copy(selectedChatModel = fallbackId, isStreaming = false, streamingBuffer = "") }
+                    showBanner("Switched from $modelId to $fallbackId (provider exhausted/unavailable)")
+                } else {
+                    _ui.update { it.copy(isStreaming = false, streamingBuffer = "") }
+                }
                 refreshAll()
             }
         }
