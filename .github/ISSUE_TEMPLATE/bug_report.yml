@@ -1,0 +1,42 @@
+name: Bug report
+description: Report something that does not work as expected
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. **Never paste a real API key** — redact keys
+        and account identifiers from logs and screenshots.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: App version
+      placeholder: "1.0.1"
+    validations:
+      required: true
+  - type: input
+    id: android-version
+    attributes:
+      label: Android version and device
+      placeholder: "Android 15, Pixel 8"
+    validations:
+      required: true
+  - type: input
+    id: provider-model
+    attributes:
+      label: Provider and model involved (if any)
+      placeholder: "Groq / llama-3.3-70b-versatile"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs or error messages
+      description: Remove API keys and personal data before pasting.
+      render: shell
