@@ -10,6 +10,13 @@ Your apps and tools talk to **one local endpoint**; FreeLLMRouter picks a provid
 
 > **Note on wire formats:** the gateway speaks the OpenAI-compatible and Anthropic-compatible *wire formats* (plus a Gemini-style surface), so existing OpenAI/Anthropic/Gemini client code can point at it unchanged. OpenAI and Anthropic themselves are **not** built-in providers — the upstream providers are the free-tier services listed below.
 
+## Download
+
+**[Download the latest APK (v1.0.2)](https://github.com/s4hibsaifi-ai/FreeLLMRouter/releases/download/v1.0.2/FreeLLMRouter-v1.0.2.apk)** — Android 8.0+, 12.55 MB.
+Install it, turn the gateway ON, and point any OpenAI-compatible client at `http://127.0.0.1:3001/v1`. Three providers work keyless, so it runs before you add any key.
+The APK is debug-signed and not on the Play Store, so Android may show a sideload warning on install.
+All releases: https://github.com/s4hibsaifi-ai/FreeLLMRouter/releases
+
 ## Highlights
 
 - **Keyless out of the box** — Kilo Gateway, OVH AI Endpoints and AI Horde work with no account and no key, so the gateway is usable the moment you install it.
@@ -134,7 +141,7 @@ Plus a **Custom OpenAI-Compatible** preset for any other `/v1` endpoint (local O
 
 ## Build & test
 
-Requirements: JDK 17, Android SDK 37. Min SDK 26 (Android 8.0+), target SDK 37, version 1.0.1.
+Requirements: JDK 17, Android SDK 37. Min SDK 26 (Android 8.0+), target SDK 37, version 1.0.2.
 
 ```bash
 ./gradlew testDebugUnitTest   # unit tests
