@@ -71,6 +71,7 @@ enum class Platform(
     MODELSCOPE("modelscope", "ModelScope", "https://api-inference.modelscope.cn/v1", false, "https://modelscope.cn/my/myaccesstoken", false, "Free daily quota · Aliyun CN auth"),
     MEGANOVA("meganova", "MegaNova", "https://api.meganova.ai/v1", false, "https://console.meganova.ai", false, "Free chat tier · disable overages"),
     ZRO("zro", "Zro (MoonMath.ai)", "https://zro.moonmath.ai/v1", false, "https://zro.moonmath.ai/docs/api", false, "Daily free quota · no card"),
+    UNLID("unlid", "Unlid", "https://api.unlid.ai/v1", false, "https://unlid.ai", false, "15 req/day free · 16K context · no card"),
 
     // Card / Payment Method / Billing Verification Required
     SAIL("sail", "Sail Research", "https://api.sailresearch.com/v1", false, "https://app.sailresearch.com", true, "$5/mo recurring · card required"),

@@ -632,6 +632,20 @@
       "supportsReasoning": false,
       "intelligenceTier": 7,
       "rpmLimit": 100
+    },
+    {
+      "id": "unlid/deepseek-v4.1-flash-abliterated:free",
+      "platform": "unlid",
+      "upstreamModelId": "deepseek-v4.1-flash-abliterated:free",
+      "displayName": "DeepSeek V4.1 Flash Abliterated (Unlid)",
+      "modality": "chat",
+      "contextLength": 16384,
+      "supportsVision": false,
+      "supportsTools": false,
+      "supportsReasoning": false,
+      "intelligenceTier": 6,
+      "rpmLimit": 2,
+      "rpdLimit": 15
     }
   ]
 }
